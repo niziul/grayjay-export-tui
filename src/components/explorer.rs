@@ -2932,7 +2932,7 @@ mod tests {
         let mut out = String::new();
         for y in 0..buffer.area.height {
             for x in 0..buffer.area.width {
-                out.push_str(buffer.get(x, y).symbol());
+                out.push_str(buffer[(x, y)].symbol());
             }
             out.push('\n');
         }
@@ -2951,13 +2951,18 @@ mod tests {
 
     #[test]
     fn help_and_config_overlays_render() {
-        let mut explorer = Explorer::default();
-        explorer.mode = InputMode::Help;
+        let mut explorer = Explorer {
+            mode: InputMode::Help,
+            ..Default::default()
+        };
         let rendered = rendered_text(&mut explorer);
         assert!(rendered.contains("GLOBAL"), "help sections missing");
         assert!(rendered.contains("config menu"), "help controls missing");
 
-        explorer.mode = InputMode::ConfigMenu;
+        explorer = Explorer {
+            mode: InputMode::ConfigMenu,
+            ..Default::default()
+        };
         let rendered = rendered_text(&mut explorer);
         assert!(rendered.contains("Color theme"), "config options missing");
         assert!(rendered.contains("Options"), "config detail missing");
