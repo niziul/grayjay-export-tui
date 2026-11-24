@@ -2889,6 +2889,8 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize, theme: Theme
 
 #[cfg(test)]
 mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
     use super::*;
 
     fn text_string(text: &Text<'_>) -> String {
@@ -2918,6 +2920,47 @@ mod tests {
         assert_eq!(explorer.config_menu_item(), ConfigMenuItem::ArchiveSettings);
         explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
         assert_eq!(explorer.mode, InputMode::PropertyList);
+    }
+
+    fn rendered_text(explorer: &mut Explorer) -> String {
+        let backend = TestBackend::new(100, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| explorer.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer.get(x, y).symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn base_view_renders_banner_and_themed_title() {
+        let mut explorer = Explorer::default();
+        let rendered = rendered_text(&mut explorer);
+        assert!(rendered.contains("██████"), "banner missing");
+        assert!(rendered.contains("Grayjay Export"), "title missing");
+        assert!(rendered.contains("Midnight"), "theme label missing");
+        assert!(rendered.contains("Overview"), "tabs missing");
+    }
+
+    #[test]
+    fn help_and_config_overlays_render() {
+        let mut explorer = Explorer::default();
+        explorer.mode = InputMode::Help;
+        let rendered = rendered_text(&mut explorer);
+        assert!(rendered.contains("GLOBAL"), "help sections missing");
+        assert!(rendered.contains("config menu"), "help controls missing");
+
+        explorer.mode = InputMode::ConfigMenu;
+        let rendered = rendered_text(&mut explorer);
+        assert!(rendered.contains("Color theme"), "config options missing");
+        assert!(rendered.contains("Options"), "config detail missing");
     }
 
     #[test]
