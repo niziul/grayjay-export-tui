@@ -1,0 +1,2467 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    prelude::*,
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
+};
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::Component;
+use crate::{
+    action::Action,
+    config::Config,
+    model::{
+        ExportArchive, HistoryEntry, SubscriptionGroup, format_plugin_setting_value,
+        format_setting_value, parse_plugin_setting_value, parse_setting_value,
+    },
+    tui::Event,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Settings,
+    Subscriptions,
+    Groups,
+    History,
+    Playlists,
+    Plugins,
+    Videos,
+    Channels,
+}
+
+impl Tab {
+    const ALL: [Tab; 9] = [
+        Tab::Overview,
+        Tab::Settings,
+        Tab::Subscriptions,
+        Tab::Groups,
+        Tab::History,
+        Tab::Playlists,
+        Tab::Plugins,
+        Tab::Videos,
+        Tab::Channels,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Settings => "Settings",
+            Tab::Subscriptions => "Subscriptions",
+            Tab::Groups => "Groups",
+            Tab::History => "History",
+            Tab::Playlists => "Playlists",
+            Tab::Plugins => "Plugins",
+            Tab::Videos => "Videos",
+            Tab::Channels => "Channels",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum InputMode {
+    #[default]
+    Normal,
+    Editing,
+    ConfirmDelete,
+    PropertyList,
+    GroupEditor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Subscription,
+    Playlist,
+    GroupJson,
+    GroupName,
+    GroupUrl,
+    HistoryUrl,
+    HistoryDatetime,
+    HistoryPosition,
+    HistoryTitle,
+    PluginId,
+    PluginUrl,
+    VideoJson,
+    ChannelJson,
+    GlobalPropKey,
+    GlobalPropValue,
+    PluginPropKey,
+    PluginPropValue,
+}
+
+#[derive(Debug, Clone)]
+struct EditState {
+    kind: EditKind,
+    buffer: String,
+    is_new: bool,
+    /// For multi-step flows and carrying context (e.g. property key, plugin id).
+    temp: Vec<String>,
+    /// Main-list index for replace operations.
+    index: Option<usize>,
+    /// Auxiliary context (e.g. plugin key for URL edit, "global", plugin id, or group url index).
+    aux: Option<String>,
+    prompt: String,
+}
+
+#[derive(Debug, Clone)]
+enum PropTarget {
+    GlobalSettings,
+    PluginSettings(String),
+}
+
+#[derive(Debug, Clone)]
+struct PropEditorState {
+    target: PropTarget,
+    selected: usize,
+    detail_scroll: u16,
+}
+
+impl PropEditorState {
+    fn keys(&self, archive: &ExportArchive) -> Vec<String> {
+        match &self.target {
+            PropTarget::GlobalSettings => archive
+                .settings
+                .as_ref()
+                .map(|s| s.to_property_map().keys().cloned().collect())
+                .unwrap_or_default(),
+            PropTarget::PluginSettings(id) => archive
+                .plugin_settings
+                .get(id)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct GroupEditorState {
+    group_index: usize,
+    selected: usize,
+    detail_scroll: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeleteTarget {
+    Item,
+    Property,
+    GroupUrl,
+}
+
+#[derive(Default)]
+pub struct Explorer {
+    command_tx: Option<UnboundedSender<Action>>,
+    config: Config,
+    archive: ExportArchive,
+    path: PathBuf,
+    tab_index: usize,
+    list_state: ListState,
+    detail_scroll: u16,
+    mode: InputMode,
+    edit: Option<EditState>,
+    status: String,
+    dirty: bool,
+    prop_editor: Option<PropEditorState>,
+    group_editor: Option<GroupEditorState>,
+    pending_delete: Option<DeleteTarget>,
+}
+
+impl Explorer {
+    pub fn new(archive: ExportArchive, path: PathBuf) -> Self {
+        let mut list_state = ListState::default();
+        list_state.select(Some(0));
+        Self {
+            command_tx: None,
+            config: Config::default(),
+            archive,
+            path,
+            tab_index: 0,
+            list_state,
+            detail_scroll: 0,
+            mode: InputMode::Normal,
+            edit: None,
+            status: "Loaded. ←/→ tabs, ↑/↓ select, a add, e edit, x delete, s save, q quit".into(),
+            dirty: false,
+            prop_editor: None,
+            group_editor: None,
+            pending_delete: None,
+        }
+    }
+
+    fn send(&self, action: Action) {
+        if let Some(tx) = &self.command_tx {
+            let _ = tx.send(action);
+        }
+    }
+
+    fn set_status<S: Into<String>>(&mut self, s: S) {
+        self.status = s.into();
+    }
+
+    fn set_mode(&mut self, mode: InputMode) {
+        self.mode = mode;
+        self.send(Action::SetEditing(mode != InputMode::Normal));
+    }
+
+    fn current_tab(&self) -> Tab {
+        Tab::ALL[self.tab_index]
+    }
+
+    fn settings_keys(&self) -> Vec<String> {
+        self.archive
+            .settings
+            .as_ref()
+            .map(|s| s.to_property_map().keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn plugin_keys(&self) -> Vec<String> {
+        self.archive.plugins.keys().cloned().collect()
+    }
+
+    fn list_len(&self) -> usize {
+        match self.current_tab() {
+            Tab::Overview => 0,
+            Tab::Settings => self.settings_keys().len(),
+            Tab::Subscriptions => self.archive.subscriptions.len(),
+            Tab::Groups => self.archive.subscription_groups.len(),
+            Tab::History => self.archive.history.len(),
+            Tab::Playlists => self.archive.playlists.len(),
+            Tab::Plugins => self.archive.plugins.len(),
+            Tab::Videos => self.archive.cache_videos.len(),
+            Tab::Channels => self.archive.cache_channels.len(),
+        }
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.list_state.selected()
+    }
+
+    fn reset_list(&mut self) {
+        self.list_state = ListState::default();
+        if self.list_len() > 0 {
+            self.list_state.select(Some(0));
+        } else {
+            self.list_state.select(None);
+        }
+        self.detail_scroll = 0;
+    }
+
+    fn move_down(&mut self) {
+        let len = self.list_len();
+        if len == 0 {
+            return;
+        }
+        let i = match self.selected() {
+            Some(i) => (i + 1).min(len - 1),
+            None => 0,
+        };
+        self.list_state.select(Some(i));
+        self.detail_scroll = 0;
+    }
+
+    fn move_up(&mut self) {
+        let len = self.list_len();
+        if len == 0 {
+            return;
+        }
+        let i = match self.selected() {
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        };
+        self.list_state.select(Some(i));
+        self.detail_scroll = 0;
+    }
+
+    fn begin_edit(&mut self, edit: EditState) {
+        self.edit = Some(edit);
+        self.set_mode(InputMode::Editing);
+    }
+
+    fn end_edit(&mut self) {
+        self.edit = None;
+        if self.group_editor.is_some() {
+            self.set_mode(InputMode::GroupEditor);
+        } else if self.prop_editor.is_some() {
+            self.set_mode(InputMode::PropertyList);
+        } else {
+            self.set_mode(InputMode::Normal);
+        }
+    }
+
+    fn start_add(&mut self) {
+        match self.current_tab() {
+            Tab::Overview => self.set_status("Overview is read-only."),
+            Tab::Settings => self.begin_edit(EditState {
+                kind: EditKind::GlobalPropKey,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: Some("global".into()),
+                prompt: "Add setting property - name/key (Enter next, Esc cancel):".into(),
+            }),
+            Tab::Subscriptions => self.begin_edit(EditState {
+                kind: EditKind::Subscription,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: None,
+                prompt: "Add subscription URL (Enter save, Esc cancel):".into(),
+            }),
+            Tab::Playlists => self.begin_edit(EditState {
+                kind: EditKind::Playlist,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: None,
+                prompt: "Add playlist entry (multiline, Ctrl+S save, Esc cancel):".into(),
+            }),
+            Tab::Groups => self.begin_edit(EditState {
+                kind: EditKind::GroupName,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: None,
+                prompt: "New group - name (Enter create, Esc cancel):".into(),
+            }),
+            Tab::History => self.begin_edit(EditState {
+                kind: EditKind::HistoryUrl,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: None,
+                prompt: "New history - URL (Enter next, Esc cancel):".into(),
+            }),
+            Tab::Plugins => self.begin_edit(EditState {
+                kind: EditKind::PluginId,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: None,
+                prompt: "New plugin - ID/UUID (Enter next, Esc cancel):".into(),
+            }),
+            Tab::Videos => {
+                let template = serde_json::json!({
+                    "id": {"platform": "YouTube", "value": "", "pluginId": ""},
+                    "name": "",
+                    "thumbnails": {"sources": []},
+                    "author": null,
+                    "datetime": 0,
+                    "url": ""
+                });
+                self.begin_edit(EditState {
+                    kind: EditKind::VideoJson,
+                    buffer: serde_json::to_string_pretty(&template).unwrap_or_default(),
+                    is_new: true,
+                    temp: vec![],
+                    index: None,
+                    aux: None,
+                    prompt: "Add cached video as JSON (Ctrl+S save, Esc cancel):".into(),
+                });
+            }
+            Tab::Channels => {
+                let template = serde_json::json!({
+                    "id": {"platform": "YouTube", "value": "", "pluginId": ""},
+                    "name": "",
+                    "url": "",
+                    "links": {},
+                    "urlAlternatives": []
+                });
+                self.begin_edit(EditState {
+                    kind: EditKind::ChannelJson,
+                    buffer: serde_json::to_string_pretty(&template).unwrap_or_default(),
+                    is_new: true,
+                    temp: vec![],
+                    index: None,
+                    aux: None,
+                    prompt: "Add cached channel as JSON (Ctrl+S save, Esc cancel):".into(),
+                });
+            }
+        }
+    }
+
+    fn start_edit(&mut self) {
+        let Some(i) = self.selected() else {
+            self.set_status("Nothing selected.");
+            return;
+        };
+        match self.current_tab() {
+            Tab::Overview => self.set_status("Overview is read-only."),
+            Tab::Settings => {
+                let keys = self.settings_keys();
+                if let Some(key) = keys.get(i).cloned() {
+                    let value_str = self
+                        .archive
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.to_property_map().get(&key).cloned())
+                        .map(|v| format_setting_value(&v))
+                        .unwrap_or_default();
+                    self.begin_edit(EditState {
+                        kind: EditKind::GlobalPropValue,
+                        buffer: value_str,
+                        is_new: false,
+                        temp: vec![key.clone()],
+                        index: Some(i),
+                        aux: Some("global".into()),
+                        prompt: format!(
+                            "Edit setting '{}' (JSON literal or plain text, Enter save, Esc cancel):",
+                            key
+                        ),
+                    });
+                }
+            }
+            Tab::Subscriptions => {
+                if let Some(v) = self.archive.subscriptions.get(i).cloned() {
+                    self.begin_edit(EditState {
+                        kind: EditKind::Subscription,
+                        buffer: v,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(i),
+                        aux: None,
+                        prompt: "Edit subscription URL (Enter save, Esc cancel):".into(),
+                    });
+                }
+            }
+            Tab::Playlists => {
+                if let Some(v) = self.archive.playlists.get(i).cloned() {
+                    self.begin_edit(EditState {
+                        kind: EditKind::Playlist,
+                        buffer: v,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(i),
+                        aux: None,
+                        prompt: "Edit playlist (multiline, Ctrl+S save, Esc cancel):".into(),
+                    });
+                }
+            }
+            Tab::Groups => {
+                self.open_group_editor(i);
+            }
+            Tab::History => {
+                if let Some(h) = self.archive.history.get(i).cloned() {
+                    self.begin_edit(EditState {
+                        kind: EditKind::HistoryUrl,
+                        buffer: h.url,
+                        is_new: false,
+                        temp: vec![h.datetime.to_string(), h.position.to_string(), h.title],
+                        index: Some(i),
+                        aux: None,
+                        prompt: "Edit history - URL (Enter next, Esc cancel):".into(),
+                    });
+                }
+            }
+            Tab::Plugins => {
+                let keys = self.plugin_keys();
+                if let Some(k) = keys.get(i).cloned() {
+                    let url = self.archive.plugins.get(&k).cloned().unwrap_or_default();
+                    self.begin_edit(EditState {
+                        kind: EditKind::PluginUrl,
+                        buffer: url,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(i),
+                        aux: Some(k),
+                        prompt: "Edit plugin config URL (Enter save, Esc cancel):".into(),
+                    });
+                }
+            }
+            Tab::Videos => {
+                if let Some(v) = self.archive.cache_videos.get(i) {
+                    let buf = serde_json::to_string_pretty(v).unwrap_or_default();
+                    self.begin_edit(EditState {
+                        kind: EditKind::VideoJson,
+                        buffer: buf,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(i),
+                        aux: None,
+                        prompt: "Edit cached video JSON (Ctrl+S save, Esc cancel):".into(),
+                    });
+                }
+            }
+            Tab::Channels => {
+                if let Some(c) = self.archive.cache_channels.get(i) {
+                    let buf = serde_json::to_string_pretty(c).unwrap_or_default();
+                    self.begin_edit(EditState {
+                        kind: EditKind::ChannelJson,
+                        buffer: buf,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(i),
+                        aux: None,
+                        prompt: "Edit cached channel JSON (Ctrl+S save, Esc cancel):".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn start_delete(&mut self) {
+        if self.current_tab() == Tab::Overview {
+            self.set_status("Nothing to delete in Overview.");
+            return;
+        }
+        if self.selected().is_none() {
+            self.set_status("Nothing selected.");
+            return;
+        }
+        self.pending_delete = Some(DeleteTarget::Item);
+        self.set_mode(InputMode::ConfirmDelete);
+        self.set_status("Delete selected item? (y/n)");
+    }
+
+    fn apply_delete(&mut self) {
+        let Some(i) = self.selected() else {
+            self.set_mode(InputMode::Normal);
+            self.pending_delete = None;
+            return;
+        };
+        match self.current_tab() {
+            Tab::Overview => {}
+            Tab::Settings => {
+                let keys = self.settings_keys();
+                if let Some(key) = keys.get(i) {
+                    if let Some(s) = self.archive.settings.as_mut() {
+                        s.remove_property(key);
+                    }
+                }
+            }
+            Tab::Subscriptions => {
+                if i < self.archive.subscriptions.len() {
+                    self.archive.subscriptions.remove(i);
+                }
+            }
+            Tab::Groups => {
+                if i < self.archive.subscription_groups.len() {
+                    self.archive.subscription_groups.remove(i);
+                }
+            }
+            Tab::History => {
+                if i < self.archive.history.len() {
+                    self.archive.history.remove(i);
+                }
+            }
+            Tab::Playlists => {
+                if i < self.archive.playlists.len() {
+                    self.archive.playlists.remove(i);
+                }
+            }
+            Tab::Plugins => {
+                let keys = self.plugin_keys();
+                if let Some(k) = keys.get(i) {
+                    self.archive.plugins.remove(k);
+                    self.archive.plugin_settings.remove(k);
+                }
+            }
+            Tab::Videos => {
+                if i < self.archive.cache_videos.len() {
+                    self.archive.cache_videos.remove(i);
+                }
+            }
+            Tab::Channels => {
+                if i < self.archive.cache_channels.len() {
+                    self.archive.cache_channels.remove(i);
+                }
+            }
+        }
+        self.dirty = true;
+        let len = self.list_len();
+        if len == 0 {
+            self.list_state.select(None);
+        } else if i >= len {
+            self.list_state.select(Some(len - 1));
+        }
+        self.set_mode(InputMode::Normal);
+        self.pending_delete = None;
+        self.set_status("Item deleted.");
+    }
+
+    fn save(&mut self) {
+        match self.archive.save(&self.path) {
+            Ok(()) => {
+                self.dirty = false;
+                self.set_status(format!("Saved to {}", self.path.display()));
+            }
+            Err(e) => {
+                self.set_status(format!("Save failed: {e}"));
+                self.send(Action::Error(format!("Save failed: {e}")));
+            }
+        }
+    }
+
+    // ---- Group editor ----
+
+    fn open_group_editor(&mut self, group_index: usize) {
+        if group_index >= self.archive.subscription_groups.len() {
+            self.set_status("Invalid group selection.");
+            return;
+        }
+        self.group_editor = Some(GroupEditorState {
+            group_index,
+            selected: 0,
+            detail_scroll: 0,
+        });
+        self.set_mode(InputMode::GroupEditor);
+        self.set_status("Group editor: a add URL, e edit, x delete, j/k scroll, Esc back, s save.");
+    }
+
+    fn group_item_count(&self) -> usize {
+        let Some(ge) = &self.group_editor else {
+            return 0;
+        };
+        let Some(g) = self.archive.subscription_groups.get(ge.group_index) else {
+            return 0;
+        };
+        // 0: name, 1: id (readonly), 2: image (readonly), 3+: urls
+        3 + g.urls.len()
+    }
+
+    fn group_move_down(&mut self) {
+        let len = self.group_item_count();
+        if len == 0 {
+            return;
+        }
+        if let Some(ge) = &mut self.group_editor {
+            ge.selected = (ge.selected + 1).min(len - 1);
+            ge.detail_scroll = 0;
+        }
+    }
+
+    fn group_move_up(&mut self) {
+        let len = self.group_item_count();
+        if len == 0 {
+            return;
+        }
+        if let Some(ge) = &mut self.group_editor {
+            ge.selected = ge.selected.saturating_sub(1);
+            ge.detail_scroll = 0;
+        }
+    }
+
+    fn start_group_add_url(&mut self) {
+        let Some(ge) = &self.group_editor else {
+            return;
+        };
+        self.begin_edit(EditState {
+            kind: EditKind::GroupUrl,
+            buffer: String::new(),
+            is_new: true,
+            temp: vec![],
+            index: Some(ge.group_index),
+            aux: None,
+            prompt: "Add URL to group (Enter save, Esc cancel):".into(),
+        });
+    }
+
+    fn start_group_edit_selected(&mut self) {
+        let Some(ge) = self.group_editor.clone() else {
+            return;
+        };
+        let Some(g) = self
+            .archive
+            .subscription_groups
+            .get(ge.group_index)
+            .cloned()
+        else {
+            return;
+        };
+        match ge.selected {
+            0 => self.begin_edit(EditState {
+                kind: EditKind::GroupName,
+                buffer: g.name,
+                is_new: false,
+                temp: vec![],
+                index: Some(ge.group_index),
+                aux: None,
+                prompt: "Edit group name (Enter save, Esc cancel):".into(),
+            }),
+            1 => self.set_status("Group ID is read-only."),
+            2 => self.set_status("Group image is read-only (preserved)."),
+            idx => {
+                let url_idx = idx.saturating_sub(3);
+                if let Some(url) = g.urls.get(url_idx).cloned() {
+                    self.begin_edit(EditState {
+                        kind: EditKind::GroupUrl,
+                        buffer: url,
+                        is_new: false,
+                        temp: vec![],
+                        index: Some(ge.group_index),
+                        aux: Some(url_idx.to_string()),
+                        prompt: "Edit group URL (Enter save, Esc cancel):".into(),
+                    });
+                } else {
+                    self.set_status("No URL selected.");
+                }
+            }
+        }
+    }
+
+    fn start_group_delete_selected(&mut self) {
+        let Some(ge) = &self.group_editor else {
+            return;
+        };
+        if ge.selected >= 3 {
+            let url_idx = ge.selected.saturating_sub(3);
+            if let Some(g) = self.archive.subscription_groups.get(ge.group_index) {
+                if url_idx < g.urls.len() {
+                    self.pending_delete = Some(DeleteTarget::GroupUrl);
+                    self.set_mode(InputMode::ConfirmDelete);
+                    self.set_status("Remove selected URL from group? (y/n)");
+                    return;
+                }
+            }
+            self.set_status("No URL selected.");
+        } else {
+            self.set_status(
+                "Only URLs can be removed here (use Groups tab to delete the whole group).",
+            );
+        }
+    }
+
+    fn apply_delete_group_url(&mut self) {
+        if let Some(ge) = &mut self.group_editor {
+            if ge.selected >= 3 {
+                let url_idx = ge.selected.saturating_sub(3);
+                if let Some(g) = self.archive.subscription_groups.get_mut(ge.group_index) {
+                    if url_idx < g.urls.len() {
+                        g.urls.remove(url_idx);
+                        g.last_change = now_unix();
+                        self.dirty = true;
+                        let len = 3 + g.urls.len();
+                        if ge.selected >= len && len > 0 {
+                            ge.selected = len - 1;
+                        }
+                        self.set_status("URL removed from group.");
+                    }
+                }
+            }
+        }
+        self.pending_delete = None;
+        self.set_mode(InputMode::GroupEditor);
+    }
+
+    fn handle_group_editor_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.group_editor = None;
+                self.set_mode(InputMode::Normal);
+                self.set_status("Closed group editor.");
+            }
+            KeyCode::Down => self.group_move_down(),
+            KeyCode::Up => self.group_move_up(),
+            KeyCode::Char('j') => {
+                if let Some(ge) = &mut self.group_editor {
+                    ge.detail_scroll = ge.detail_scroll.saturating_add(1);
+                }
+            }
+            KeyCode::Char('k') => {
+                if let Some(ge) = &mut self.group_editor {
+                    ge.detail_scroll = ge.detail_scroll.saturating_sub(1);
+                }
+            }
+            KeyCode::Char('a') => self.start_group_add_url(),
+            KeyCode::Char('e') | KeyCode::Enter => self.start_group_edit_selected(),
+            KeyCode::Char('x') | KeyCode::Delete => self.start_group_delete_selected(),
+            KeyCode::Char('s') => self.save(),
+            KeyCode::Home => {
+                if let Some(ge) = &mut self.group_editor {
+                    ge.selected = 0;
+                    ge.detail_scroll = 0;
+                }
+            }
+            KeyCode::End => {
+                let len = self.group_item_count();
+                if let Some(ge) = &mut self.group_editor {
+                    if len > 0 {
+                        ge.selected = len - 1;
+                    }
+                    ge.detail_scroll = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Plugin settings property editor (modal) ----
+
+    fn open_plugin_prop_editor(&mut self) {
+        let Some(i) = self.selected() else {
+            self.set_status("No plugin selected.");
+            return;
+        };
+        let keys = self.plugin_keys();
+        let Some(plugin_id) = keys.get(i).cloned() else {
+            self.set_status("No plugin selected.");
+            return;
+        };
+        self.archive
+            .plugin_settings
+            .entry(plugin_id.clone())
+            .or_insert_with(BTreeMap::new);
+        self.prop_editor = Some(PropEditorState {
+            target: PropTarget::PluginSettings(plugin_id),
+            selected: 0,
+            detail_scroll: 0,
+        });
+        self.set_mode(InputMode::PropertyList);
+        self.set_status("Plugin settings: a add, e edit, x delete, j/k scroll, Esc back, s save.");
+    }
+
+    fn prop_list_len(&self) -> usize {
+        self.prop_editor
+            .as_ref()
+            .map(|p| p.keys(&self.archive).len())
+            .unwrap_or(0)
+    }
+
+    fn prop_move_down(&mut self) {
+        let len = self.prop_list_len();
+        if len == 0 {
+            return;
+        }
+        if let Some(p) = &mut self.prop_editor {
+            p.selected = (p.selected + 1).min(len - 1);
+            p.detail_scroll = 0;
+        }
+    }
+
+    fn prop_move_up(&mut self) {
+        let len = self.prop_list_len();
+        if len == 0 {
+            return;
+        }
+        if let Some(p) = &mut self.prop_editor {
+            p.selected = p.selected.saturating_sub(1);
+            p.detail_scroll = 0;
+        }
+    }
+
+    fn start_prop_add(&mut self) {
+        let Some(p) = &self.prop_editor else {
+            return;
+        };
+        match &p.target {
+            PropTarget::PluginSettings(plugin_id) => self.begin_edit(EditState {
+                kind: EditKind::PluginPropKey,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: Some(plugin_id.clone()),
+                prompt: "Add plugin setting - key name (Enter next, Esc cancel):".into(),
+            }),
+            PropTarget::GlobalSettings => self.begin_edit(EditState {
+                kind: EditKind::GlobalPropKey,
+                buffer: String::new(),
+                is_new: true,
+                temp: vec![],
+                index: None,
+                aux: Some("global".into()),
+                prompt: "Add setting - key name (Enter next, Esc cancel):".into(),
+            }),
+        }
+    }
+
+    fn start_prop_edit(&mut self) {
+        let Some(pstate) = self.prop_editor.clone() else {
+            return;
+        };
+        let keys = pstate.keys(&self.archive);
+        let Some(key) = keys.get(pstate.selected).cloned() else {
+            self.set_status("No property selected.");
+            return;
+        };
+        match pstate.target {
+            PropTarget::PluginSettings(plugin_id) => {
+                let val = self
+                    .archive
+                    .plugin_settings
+                    .get(&plugin_id)
+                    .and_then(|m| m.get(&key))
+                    .cloned()
+                    .unwrap_or(None);
+                self.begin_edit(EditState {
+                    kind: EditKind::PluginPropValue,
+                    buffer: format_plugin_setting_value(&val),
+                    is_new: false,
+                    temp: vec![key.clone()],
+                    index: None,
+                    aux: Some(plugin_id),
+                    prompt: format!(
+                        "Edit plugin setting '{}' (value, or 'null' to clear, Enter save):",
+                        key
+                    ),
+                });
+            }
+            PropTarget::GlobalSettings => {
+                let val = self
+                    .archive
+                    .settings
+                    .as_ref()
+                    .and_then(|s| s.to_property_map().get(&key).cloned());
+                self.begin_edit(EditState {
+                    kind: EditKind::GlobalPropValue,
+                    buffer: val.map(|v| format_setting_value(&v)).unwrap_or_default(),
+                    is_new: false,
+                    temp: vec![key.clone()],
+                    index: None,
+                    aux: Some("global".into()),
+                    prompt: format!(
+                        "Edit setting '{}' (JSON literal or plain text, Enter save):",
+                        key
+                    ),
+                });
+            }
+        }
+    }
+
+    fn start_prop_delete(&mut self) {
+        if self.prop_list_len() == 0 {
+            self.set_status("No property selected.");
+            return;
+        }
+        self.pending_delete = Some(DeleteTarget::Property);
+        self.set_mode(InputMode::ConfirmDelete);
+        self.set_status("Delete selected property? (y/n)");
+    }
+
+    fn apply_delete_prop(&mut self) {
+        if let Some(p) = &mut self.prop_editor {
+            let keys = match &p.target {
+                PropTarget::GlobalSettings => self
+                    .archive
+                    .settings
+                    .as_ref()
+                    .map(|s| s.to_property_map().keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                PropTarget::PluginSettings(id) => self
+                    .archive
+                    .plugin_settings
+                    .get(id)
+                    .map(|m| m.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+            };
+            if let Some(key) = keys.get(p.selected).cloned() {
+                match &p.target {
+                    PropTarget::GlobalSettings => {
+                        if let Some(s) = self.archive.settings.as_mut() {
+                            s.remove_property(&key);
+                        }
+                    }
+                    PropTarget::PluginSettings(id) => {
+                        if let Some(m) = self.archive.plugin_settings.get_mut(id) {
+                            m.remove(&key);
+                        }
+                    }
+                }
+                self.dirty = true;
+                let len = keys.len().saturating_sub(1);
+                if len == 0 {
+                    p.selected = 0;
+                } else if p.selected >= len {
+                    p.selected = len - 1;
+                }
+                self.set_status(format!("Property '{}' deleted.", key));
+            }
+        }
+        self.pending_delete = None;
+        self.set_mode(InputMode::PropertyList);
+    }
+
+    fn handle_property_list_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.prop_editor = None;
+                self.set_mode(InputMode::Normal);
+                self.set_status("Closed property editor.");
+            }
+            KeyCode::Down => self.prop_move_down(),
+            KeyCode::Up => self.prop_move_up(),
+            KeyCode::Char('j') => {
+                if let Some(p) = &mut self.prop_editor {
+                    p.detail_scroll = p.detail_scroll.saturating_add(1);
+                }
+            }
+            KeyCode::Char('k') => {
+                if let Some(p) = &mut self.prop_editor {
+                    p.detail_scroll = p.detail_scroll.saturating_sub(1);
+                }
+            }
+            KeyCode::Char('a') => self.start_prop_add(),
+            KeyCode::Char('e') | KeyCode::Enter => self.start_prop_edit(),
+            KeyCode::Char('x') | KeyCode::Delete => self.start_prop_delete(),
+            KeyCode::Char('s') => self.save(),
+            KeyCode::Home => {
+                if let Some(p) = &mut self.prop_editor {
+                    p.selected = 0;
+                    p.detail_scroll = 0;
+                }
+            }
+            KeyCode::End => {
+                let len = self.prop_list_len();
+                if let Some(p) = &mut self.prop_editor {
+                    if len > 0 {
+                        p.selected = len - 1;
+                    }
+                    p.detail_scroll = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Edit application ----
+
+    fn apply_edit(&mut self, mut edit: EditState) -> Result<String, String> {
+        match edit.kind {
+            EditKind::Subscription => {
+                let v = edit.buffer.trim().to_string();
+                if v.is_empty() {
+                    return Err("Subscription URL cannot be empty".into());
+                }
+                if let Some(i) = edit.index {
+                    self.archive.subscriptions[i] = v;
+                    Ok("Subscription updated.".into())
+                } else {
+                    self.archive.subscriptions.push(v);
+                    self.list_state
+                        .select(Some(self.archive.subscriptions.len() - 1));
+                    Ok("Subscription added.".into())
+                }
+            }
+            EditKind::Playlist => {
+                let v = edit.buffer;
+                if v.trim().is_empty() {
+                    return Err("Playlist entry cannot be empty".into());
+                }
+                if let Some(i) = edit.index {
+                    self.archive.playlists[i] = v;
+                    Ok("Playlist updated.".into())
+                } else {
+                    self.archive.playlists.push(v);
+                    self.list_state
+                        .select(Some(self.archive.playlists.len() - 1));
+                    Ok("Playlist added.".into())
+                }
+            }
+            EditKind::GroupJson => {
+                let g: SubscriptionGroup =
+                    serde_json::from_str(&edit.buffer).map_err(|e| format!("Invalid JSON: {e}"))?;
+                if let Some(i) = edit.index {
+                    self.archive.subscription_groups[i] = g;
+                    Ok("Group updated.".into())
+                } else {
+                    self.archive.subscription_groups.push(g);
+                    self.list_state
+                        .select(Some(self.archive.subscription_groups.len() - 1));
+                    Ok("Group added.".into())
+                }
+            }
+            EditKind::GroupName => {
+                let name = edit.buffer.trim().to_string();
+                if name.is_empty() {
+                    return Err("Group name cannot be empty".into());
+                }
+                if let Some(i) = edit.index {
+                    if let Some(g) = self.archive.subscription_groups.get_mut(i) {
+                        g.name = name;
+                        g.last_change = now_unix();
+                    }
+                    Ok("Group name updated.".into())
+                } else {
+                    let ts = now_unix();
+                    let group = SubscriptionGroup {
+                        id: new_group_id(),
+                        name,
+                        image: None,
+                        urls: Vec::new(),
+                        last_change: ts,
+                        creation_time: ts,
+                    };
+                    self.archive.subscription_groups.push(group);
+                    let idx = self.archive.subscription_groups.len() - 1;
+                    self.list_state.select(Some(idx));
+                    // open editor so user can add URLs immediately
+                    self.group_editor = Some(GroupEditorState {
+                        group_index: idx,
+                        selected: 0,
+                        detail_scroll: 0,
+                    });
+                    Ok("Group created. Add URLs with 'a'.".into())
+                }
+            }
+            EditKind::GroupUrl => {
+                let url = edit.buffer.trim().to_string();
+                if url.is_empty() {
+                    return Err("URL cannot be empty".into());
+                }
+                let gi = edit
+                    .index
+                    .ok_or_else(|| "Group index missing".to_string())?;
+                let g = self
+                    .archive
+                    .subscription_groups
+                    .get_mut(gi)
+                    .ok_or_else(|| "Group not found".to_string())?;
+                if edit.is_new {
+                    g.urls.push(url);
+                    if let Some(ge) = &mut self.group_editor {
+                        ge.selected = 3 + g.urls.len().saturating_sub(1);
+                    }
+                    g.last_change = now_unix();
+                    Ok("URL added to group.".into())
+                } else {
+                    let url_idx: usize = edit
+                        .aux
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| "URL index missing".to_string())?;
+                    if url_idx >= g.urls.len() {
+                        return Err("URL index out of range".into());
+                    }
+                    g.urls[url_idx] = url;
+                    g.last_change = now_unix();
+                    Ok("URL updated.".into())
+                }
+            }
+            EditKind::HistoryUrl => {
+                edit.temp.insert(0, edit.buffer.trim().to_string());
+                let dt = edit.temp.get(1).cloned().unwrap_or_else(|| "0".into());
+                self.begin_edit(EditState {
+                    kind: EditKind::HistoryDatetime,
+                    buffer: dt,
+                    is_new: edit.is_new,
+                    temp: edit.temp,
+                    index: edit.index,
+                    aux: None,
+                    prompt: "History - datetime (unix seconds, Enter next):".into(),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::HistoryDatetime => {
+                edit.temp.insert(1, edit.buffer.trim().to_string());
+                let pos = edit.temp.get(2).cloned().unwrap_or_else(|| "0".into());
+                self.begin_edit(EditState {
+                    kind: EditKind::HistoryPosition,
+                    buffer: pos,
+                    is_new: edit.is_new,
+                    temp: edit.temp,
+                    index: edit.index,
+                    aux: None,
+                    prompt: "History - position seconds (Enter next):".into(),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::HistoryPosition => {
+                edit.temp.insert(2, edit.buffer.trim().to_string());
+                let title = edit.temp.get(3).cloned().unwrap_or_default();
+                self.begin_edit(EditState {
+                    kind: EditKind::HistoryTitle,
+                    buffer: title,
+                    is_new: edit.is_new,
+                    temp: edit.temp,
+                    index: edit.index,
+                    aux: None,
+                    prompt: "History - title (Enter save):".into(),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::HistoryTitle => {
+                let url = edit.temp.first().cloned().unwrap_or_default();
+                let datetime: i64 = edit.temp.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                let position: i64 = edit.temp.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+                let title = edit.buffer;
+                if url.trim().is_empty() {
+                    return Err("History URL cannot be empty".into());
+                }
+                let entry = HistoryEntry {
+                    url,
+                    datetime,
+                    position,
+                    title,
+                };
+                if let Some(i) = edit.index {
+                    self.archive.history[i] = entry;
+                    Ok("History entry updated.".into())
+                } else {
+                    self.archive.history.push(entry);
+                    self.list_state.select(Some(self.archive.history.len() - 1));
+                    Ok("History entry added.".into())
+                }
+            }
+            EditKind::PluginId => {
+                let id = edit.buffer.trim().to_string();
+                if id.is_empty() {
+                    return Err("Plugin ID cannot be empty".into());
+                }
+                edit.temp.push(id);
+                self.begin_edit(EditState {
+                    kind: EditKind::PluginUrl,
+                    buffer: String::new(),
+                    is_new: true,
+                    temp: edit.temp,
+                    index: None,
+                    aux: None,
+                    prompt: "Plugin - config URL (Enter save):".into(),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::PluginUrl => {
+                if edit.is_new {
+                    let id = edit.temp.first().cloned().unwrap_or_default();
+                    if id.is_empty() {
+                        return Err("Plugin ID missing".into());
+                    }
+                    self.archive
+                        .plugins
+                        .insert(id.clone(), edit.buffer.trim().to_string());
+                    self.archive
+                        .plugin_settings
+                        .entry(id.clone())
+                        .or_insert_with(BTreeMap::new);
+                    let keys = self.plugin_keys();
+                    if let Some(pos) = keys.iter().position(|k| k == &id) {
+                        self.list_state.select(Some(pos));
+                    }
+                    Ok("Plugin added.".into())
+                } else if let Some(k) = edit.aux {
+                    self.archive
+                        .plugins
+                        .insert(k, edit.buffer.trim().to_string());
+                    Ok("Plugin URL updated.".into())
+                } else {
+                    Err("Plugin key missing".into())
+                }
+            }
+            EditKind::VideoJson => {
+                let v =
+                    serde_json::from_str(&edit.buffer).map_err(|e| format!("Invalid JSON: {e}"))?;
+                if let Some(i) = edit.index {
+                    self.archive.cache_videos[i] = v;
+                    Ok("Video updated.".into())
+                } else {
+                    self.archive.cache_videos.push(v);
+                    self.list_state
+                        .select(Some(self.archive.cache_videos.len() - 1));
+                    Ok("Video added.".into())
+                }
+            }
+            EditKind::ChannelJson => {
+                let v =
+                    serde_json::from_str(&edit.buffer).map_err(|e| format!("Invalid JSON: {e}"))?;
+                if let Some(i) = edit.index {
+                    self.archive.cache_channels[i] = v;
+                    Ok("Channel updated.".into())
+                } else {
+                    self.archive.cache_channels.push(v);
+                    self.list_state
+                        .select(Some(self.archive.cache_channels.len() - 1));
+                    Ok("Channel added.".into())
+                }
+            }
+            EditKind::GlobalPropKey => {
+                let key = edit.buffer.trim().to_string();
+                if key.is_empty() {
+                    return Err("Property name cannot be empty".into());
+                }
+                edit.temp = vec![key.clone()];
+                self.begin_edit(EditState {
+                    kind: EditKind::GlobalPropValue,
+                    buffer: String::new(),
+                    is_new: true,
+                    temp: edit.temp,
+                    index: None,
+                    aux: Some("global".into()),
+                    prompt: format!(
+                        "Value for '{}' (JSON literal or plain text, Enter save):",
+                        key
+                    ),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::GlobalPropValue => {
+                let key = edit
+                    .temp
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "Property key missing".to_string())?;
+                let value = parse_setting_value(&edit.buffer);
+                let settings = self.archive.ensure_settings();
+                settings.set_property(&key, value)?;
+                if self.current_tab() == Tab::Settings {
+                    let keys = self.settings_keys();
+                    if let Some(pos) = keys.iter().position(|k| k == &key) {
+                        self.list_state.select(Some(pos));
+                    }
+                }
+                if let Some(p) = &mut self.prop_editor {
+                    if let PropTarget::GlobalSettings = p.target {
+                        let pkeys = p.keys(&self.archive);
+                        if let Some(pos) = pkeys.iter().position(|k| k == &key) {
+                            p.selected = pos;
+                        }
+                    }
+                }
+                if edit.is_new {
+                    Ok(format!("Property '{}' added.", key))
+                } else {
+                    Ok(format!("Property '{}' updated.", key))
+                }
+            }
+            EditKind::PluginPropKey => {
+                let plugin_id = edit
+                    .aux
+                    .clone()
+                    .ok_or_else(|| "Plugin id missing".to_string())?;
+                let key = edit.buffer.trim().to_string();
+                if key.is_empty() {
+                    return Err("Property name cannot be empty".into());
+                }
+                edit.temp = vec![key.clone()];
+                self.begin_edit(EditState {
+                    kind: EditKind::PluginPropValue,
+                    buffer: String::new(),
+                    is_new: true,
+                    temp: edit.temp,
+                    index: None,
+                    aux: Some(plugin_id),
+                    prompt: format!(
+                        "Value for '{}' (text, or 'null' for null, Enter save):",
+                        key
+                    ),
+                });
+                Err("__TRANSITION__".into())
+            }
+            EditKind::PluginPropValue => {
+                let plugin_id = edit
+                    .aux
+                    .clone()
+                    .ok_or_else(|| "Plugin id missing".to_string())?;
+                let key = edit
+                    .temp
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| "Property key missing".to_string())?;
+                let value = parse_plugin_setting_value(&edit.buffer);
+                let map = self
+                    .archive
+                    .plugin_settings
+                    .entry(plugin_id.clone())
+                    .or_insert_with(BTreeMap::new);
+                map.insert(key.clone(), value);
+                if let Some(p) = &mut self.prop_editor {
+                    if let PropTarget::PluginSettings(id) = &p.target {
+                        if id == &plugin_id {
+                            let keys = p.keys(&self.archive);
+                            if let Some(pos) = keys.iter().position(|k| k == &key) {
+                                p.selected = pos;
+                            }
+                        }
+                    }
+                }
+                if edit.is_new {
+                    Ok(format!("Plugin setting '{}' added.", key))
+                } else {
+                    Ok(format!("Plugin setting '{}' updated.", key))
+                }
+            }
+        }
+    }
+
+    fn handle_edit_key(&mut self, key: KeyEvent) {
+        let is_multiline = self
+            .edit
+            .as_ref()
+            .map(|e| {
+                matches!(
+                    e.kind,
+                    EditKind::Playlist
+                        | EditKind::GroupJson
+                        | EditKind::VideoJson
+                        | EditKind::ChannelJson
+                )
+            })
+            .unwrap_or(false);
+
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+            self.try_commit();
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.end_edit();
+                self.set_status("Edit cancelled.");
+            }
+            KeyCode::Enter if !is_multiline => {
+                self.try_commit();
+            }
+            KeyCode::Enter if is_multiline => {
+                if let Some(e) = &mut self.edit {
+                    e.buffer.push('\n');
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(e) = &mut self.edit {
+                    e.buffer.pop();
+                }
+            }
+            KeyCode::Tab if is_multiline => {
+                if let Some(e) = &mut self.edit {
+                    e.buffer.push_str("  ");
+                }
+            }
+            KeyCode::Char(c) => {
+                if let Some(e) = &mut self.edit {
+                    e.buffer.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn try_commit(&mut self) {
+        let Some(edit) = self.edit.clone() else {
+            return;
+        };
+        match self.apply_edit(edit) {
+            Ok(msg) => {
+                self.dirty = true;
+                self.edit = None;
+                self.end_edit();
+                self.set_status(msg);
+            }
+            Err(e) if e == "__TRANSITION__" => {
+                // transitioned to next step; keep editing mode
+            }
+            Err(e) => {
+                self.set_status(format!("Error: {e}"));
+                // keep editor open for correction
+            }
+        }
+    }
+
+    // ---- Detail & overview ----
+
+    fn detail_text(&self) -> Text<'static> {
+        let Some(i) = self.selected() else {
+            return Text::from("No selection. Use 'a' to add an item.");
+        };
+        match self.current_tab() {
+            Tab::Overview => Text::from(""),
+            Tab::Settings => {
+                let keys = self.settings_keys();
+                if let Some(key) = keys.get(i) {
+                    let val = self
+                        .archive
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.to_property_map().get(key).cloned());
+                    let mut lines = vec![
+                        Line::from(vec![
+                            Span::styled("Property: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(key.clone()),
+                        ]),
+                        Line::from(""),
+                        Line::from(Span::styled("Value:", Style::default().fg(Color::Yellow))),
+                    ];
+                    let body = match val {
+                        Some(v) => serde_json::to_string_pretty(&v)
+                            .unwrap_or_else(|_| format_setting_value(&v)),
+                        None => "(not set)".to_string(),
+                    };
+                    for l in body.lines() {
+                        lines.push(Line::from(l.to_string()));
+                    }
+                    Text::from(lines)
+                } else {
+                    Text::from("(none)")
+                }
+            }
+            Tab::Subscriptions => self
+                .archive
+                .subscriptions
+                .get(i)
+                .cloned()
+                .map(Text::from)
+                .unwrap_or_else(|| Text::from("(none)")),
+            Tab::Groups => self
+                .archive
+                .subscription_groups
+                .get(i)
+                .map(group_detail_text)
+                .unwrap_or_else(|| Text::from("(none)")),
+            Tab::History => self
+                .archive
+                .history
+                .get(i)
+                .map(|h| {
+                    Text::from(vec![
+                        Line::from(vec![
+                            Span::styled("Title: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(if h.title.is_empty() {
+                                "(empty)".into()
+                            } else {
+                                h.title.clone()
+                            }),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("URL: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(h.url.clone()),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("Datetime: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(format!("{} (unix)", h.datetime)),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("Position: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(format!("{} s", h.position)),
+                        ]),
+                        Line::from(""),
+                        Line::from(vec![
+                            Span::styled("Raw: ", Style::default().fg(Color::DarkGray)),
+                            Span::raw(h.to_raw()),
+                        ]),
+                    ])
+                })
+                .unwrap_or_else(|| Text::from("(none)")),
+            Tab::Playlists => self
+                .archive
+                .playlists
+                .get(i)
+                .cloned()
+                .map(Text::from)
+                .unwrap_or_else(|| Text::from("(none)")),
+            Tab::Plugins => {
+                let keys = self.plugin_keys();
+                if let Some(k) = keys.get(i) {
+                    let url = self.archive.plugins.get(k).cloned().unwrap_or_default();
+                    let settings_count = self
+                        .archive
+                        .plugin_settings
+                        .get(k)
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    let settings = self
+                        .archive
+                        .plugin_settings
+                        .get(k)
+                        .and_then(|v| serde_json::to_string_pretty(v).ok())
+                        .unwrap_or_else(|| "{}".into());
+                    let mut lines = vec![
+                        Line::from(vec![
+                            Span::styled("ID: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(k.clone()),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("Config URL: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(url),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("Settings: ", Style::default().fg(Color::Yellow)),
+                            Span::raw(format!(
+                                "{settings_count} properties (press 'p' to edit properties)"
+                            )),
+                        ]),
+                        Line::from(""),
+                        Line::from(Span::styled(
+                            "Plugin settings values:",
+                            Style::default().fg(Color::Cyan),
+                        )),
+                    ];
+                    for l in settings.lines() {
+                        lines.push(Line::from(l.to_string()));
+                    }
+                    Text::from(lines)
+                } else {
+                    Text::from("(none)")
+                }
+            }
+            Tab::Videos => self
+                .archive
+                .cache_videos
+                .get(i)
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                .map(Text::from)
+                .unwrap_or_else(|| Text::from("(none)")),
+            Tab::Channels => self
+                .archive
+                .cache_channels
+                .get(i)
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                .map(Text::from)
+                .unwrap_or_else(|| Text::from("(none)")),
+        }
+    }
+
+    fn overview_text(&self) -> Text<'static> {
+        let a = &self.archive;
+        let version = a
+            .export_info
+            .as_ref()
+            .map(|e| e.version.clone())
+            .unwrap_or_else(|| "unknown".into());
+        let settings_count = self.settings_keys().len();
+        let lines = vec![
+            Line::from(Span::styled(
+                "Export summary",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!("  File:        {}", self.path.display())),
+            Line::from(format!("  Version:     {version}")),
+            Line::from(format!(
+                "  Modified:    {}",
+                if self.dirty { "yes (unsaved)" } else { "no" }
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Contents",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(format!("  Settings properties: {}", settings_count)),
+            Line::from(format!("  Subscriptions:       {}", a.subscriptions.len())),
+            Line::from(format!(
+                "  Subscription groups: {}",
+                a.subscription_groups.len()
+            )),
+            Line::from(format!("  History entries:     {}", a.history.len())),
+            Line::from(format!("  Playlists:           {}", a.playlists.len())),
+            Line::from(format!("  Plugins:             {}", a.plugins.len())),
+            Line::from(format!("  Cached videos:       {}", a.cache_videos.len())),
+            Line::from(format!("  Cached channels:     {}", a.cache_channels.len())),
+            Line::from(format!("  Watch later:         {}", a.watch_later.len())),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Tips",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from("  Use ←/→ or Tab to switch sections."),
+            Line::from("  Press 'a' to add, 'e'/Enter to edit, 'x' to delete items."),
+            Line::from("  Settings tab: add/edit/remove config properties by name and value."),
+            Line::from(
+                "  Groups tab: 'a' creates a group, 'e'/Enter opens group editor to manage name and URLs.",
+            ),
+            Line::from(
+                "  Plugins tab: 'e' edits plugin URL, 'p' opens plugin settings properties.",
+            ),
+            Line::from("  Press 's' to save changes back to the zip, 'r' to reload."),
+            Line::from("  Multiline/JSON editors use Ctrl+S to save; single-line use Enter."),
+        ];
+        Text::from(lines)
+    }
+
+    fn draw_editor(&self, f: &mut Frame, area: Rect) {
+        let Some(edit) = &self.edit else {
+            return;
+        };
+        let popup_area = centered_rect(80, 70, area);
+        f.render_widget(Clear, popup_area);
+        let bottom_hint = if matches!(
+            edit.kind,
+            EditKind::Playlist | EditKind::GroupJson | EditKind::VideoJson | EditKind::ChannelJson
+        ) {
+            " Ctrl+S save  Esc cancel "
+        } else {
+            " Enter save/next  Esc cancel (Ctrl+S also saves) "
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" {} ", edit.prompt))
+            .title_bottom(Line::from(bottom_hint).right_aligned())
+            .style(Style::default().bg(Color::Black));
+        let inner = block.inner(popup_area);
+        f.render_widget(block, popup_area);
+
+        let mut display = edit.buffer.clone();
+        display.push('█');
+        let p = Paragraph::new(display)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(Color::White));
+        f.render_widget(p, inner);
+    }
+
+    fn draw_confirm(&self, f: &mut Frame, area: Rect) {
+        let popup = centered_rect(50, 20, area);
+        f.render_widget(Clear, popup);
+        let msg = match self.pending_delete {
+            Some(DeleteTarget::Property) => "Delete selected property?\n\n[y] Yes    [n/Esc] No",
+            Some(DeleteTarget::GroupUrl) => {
+                "Remove selected URL from group?\n\n[y] Yes    [n/Esc] No"
+            }
+            _ => "Delete selected item?\n\n[y] Yes    [n/Esc] No",
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Confirm Delete ")
+            .style(Style::default().bg(Color::Black));
+        let text = Paragraph::new(msg)
+            .block(block)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
+    fn draw_property_editor(&self, frame: &mut Frame, area: Rect) {
+        let Some(pstate) = &self.prop_editor else {
+            return;
+        };
+        let popup_area = centered_rect(90, 80, area);
+        frame.render_widget(Clear, popup_area);
+
+        let title = match &pstate.target {
+            PropTarget::GlobalSettings => " Settings properties ".to_string(),
+            PropTarget::PluginSettings(id) => format!(" Plugin settings: {} ", truncate(id, 40)),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .style(Style::default().bg(Color::Black));
+        let inner = block.inner(popup_area);
+        frame.render_widget(block, popup_area);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(inner);
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+            .split(chunks[0]);
+
+        let keys = pstate.keys(&self.archive);
+        let items: Vec<ListItem> = keys
+            .iter()
+            .map(|k| {
+                let preview = match &pstate.target {
+                    PropTarget::GlobalSettings => self
+                        .archive
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.to_property_map().get(k).cloned())
+                        .map(|v| truncate(&format_setting_value(&v), 24))
+                        .unwrap_or_default(),
+                    PropTarget::PluginSettings(id) => self
+                        .archive
+                        .plugin_settings
+                        .get(id)
+                        .and_then(|m| m.get(k).cloned())
+                        .map(|v| truncate(&format_plugin_setting_value(&v), 24))
+                        .unwrap_or_default(),
+                };
+                if preview.is_empty() {
+                    ListItem::new(k.clone())
+                } else {
+                    ListItem::new(format!("{k} = {preview}"))
+                }
+            })
+            .collect();
+
+        let mut lstate = ListState::default();
+        if !keys.is_empty() {
+            lstate.select(Some(pstate.selected.min(keys.len() - 1)));
+        }
+        let list = List::new(items)
+            .block(Block::default().borders(Borders::ALL).title(" Properties "))
+            .highlight_style(
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, body[0], &mut lstate);
+
+        let detail_text =
+            if let Some(key) = keys.get(pstate.selected.min(keys.len().saturating_sub(1))) {
+                let mut lines = vec![
+                    Line::from(vec![
+                        Span::styled("Key: ", Style::default().fg(Color::Yellow)),
+                        Span::raw(key.clone()),
+                    ]),
+                    Line::from(""),
+                    Line::from(Span::styled("Value:", Style::default().fg(Color::Yellow))),
+                ];
+                let body_str = match &pstate.target {
+                    PropTarget::GlobalSettings => self
+                        .archive
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.to_property_map().get(key).cloned())
+                        .map(|v| {
+                            serde_json::to_string_pretty(&v)
+                                .unwrap_or_else(|_| format_setting_value(&v))
+                        })
+                        .unwrap_or_else(|| "(not set)".into()),
+                    PropTarget::PluginSettings(id) => self
+                        .archive
+                        .plugin_settings
+                        .get(id)
+                        .and_then(|m| m.get(key).cloned())
+                        .map(|v| format_plugin_setting_value(&v))
+                        .unwrap_or_else(|| "(not set)".into()),
+                };
+                for l in body_str.lines() {
+                    lines.push(Line::from(l.to_string()));
+                }
+                Text::from(lines)
+            } else {
+                Text::from("No properties. Press 'a' to add one.")
+            };
+        let detail = Paragraph::new(detail_text)
+            .block(Block::default().borders(Borders::ALL).title(" Value "))
+            .wrap(Wrap { trim: false })
+            .scroll((pstate.detail_scroll, 0));
+        frame.render_widget(detail, body[1]);
+
+        let help = " ↑/↓ select  a add property  e edit value  x delete property  j/k scroll  s save  Esc back ";
+        let help_p = Paragraph::new(Line::from(Span::styled(
+            help,
+            Style::default().fg(Color::DarkGray),
+        )));
+        frame.render_widget(help_p, chunks[1]);
+    }
+
+    fn draw_group_editor(&self, frame: &mut Frame, area: Rect) {
+        let Some(ge) = &self.group_editor else {
+            return;
+        };
+        let Some(g) = self.archive.subscription_groups.get(ge.group_index) else {
+            return;
+        };
+        let popup_area = centered_rect(92, 85, area);
+        frame.render_widget(Clear, popup_area);
+
+        let title = format!(" Group: {} ", truncate(&g.name, 50));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .style(Style::default().bg(Color::Black));
+        let inner = block.inner(popup_area);
+        frame.render_widget(block, popup_area);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(inner);
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(chunks[0]);
+
+        let mut items: Vec<ListItem> = vec![
+            ListItem::new(format!("Name: {}", g.name)),
+            ListItem::new(format!("ID: {} (read-only)", g.id)),
+            ListItem::new(format!("Image: {} (read-only)", summarize_image(&g.image))),
+            ListItem::new(format!("URLs ({})", g.urls.len())),
+        ];
+        for (idx, url) in g.urls.iter().enumerate() {
+            items.push(ListItem::new(format!(
+                "{:>3}. {}",
+                idx + 1,
+                truncate(url, 60)
+            )));
+        }
+
+        let mut lstate = ListState::default();
+        let len = items.len();
+        if len > 0 {
+            lstate.select(Some(ge.selected.min(len - 1)));
+        }
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Group fields & URLs "),
+            )
+            .highlight_style(
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, body[0], &mut lstate);
+
+        let detail = Paragraph::new(group_editor_detail_text(g, ge.selected))
+            .block(Block::default().borders(Borders::ALL).title(" Details "))
+            .wrap(Wrap { trim: false })
+            .scroll((ge.detail_scroll, 0));
+        frame.render_widget(detail, body[1]);
+
+        let help =
+            " ↑/↓ select  a add URL  e edit name/URL  x remove URL  j/k scroll  s save  Esc back ";
+        let help_p = Paragraph::new(Line::from(Span::styled(
+            help,
+            Style::default().fg(Color::DarkGray),
+        )));
+        frame.render_widget(help_p, chunks[1]);
+    }
+}
+
+impl Component for Explorer {
+    fn register_action_handler(&mut self, tx: UnboundedSender<Action>) -> color_eyre::Result<()> {
+        self.command_tx = Some(tx);
+        Ok(())
+    }
+
+    fn register_config_handler(&mut self, config: Config) -> color_eyre::Result<()> {
+        self.config = config;
+        Ok(())
+    }
+
+    fn handle_events(&mut self, event: Option<Event>) -> color_eyre::Result<Option<Action>> {
+        match event {
+            Some(Event::Key(key)) => self.handle_key_event(key),
+            _ => Ok(None),
+        }
+    }
+
+    fn handle_key_event(&mut self, key: KeyEvent) -> color_eyre::Result<Option<Action>> {
+        match self.mode {
+            InputMode::Editing => {
+                self.handle_edit_key(key);
+                return Ok(None);
+            }
+            InputMode::ConfirmDelete => {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => match self.pending_delete {
+                        Some(DeleteTarget::Property) => self.apply_delete_prop(),
+                        Some(DeleteTarget::GroupUrl) => self.apply_delete_group_url(),
+                        _ => self.apply_delete(),
+                    },
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        match self.pending_delete {
+                            Some(DeleteTarget::Property) => {
+                                self.pending_delete = None;
+                                self.set_mode(InputMode::PropertyList);
+                                self.set_status("Delete cancelled.");
+                            }
+                            Some(DeleteTarget::GroupUrl) => {
+                                self.pending_delete = None;
+                                self.set_mode(InputMode::GroupEditor);
+                                self.set_status("Delete cancelled.");
+                            }
+                            _ => {
+                                self.pending_delete = None;
+                                self.set_mode(InputMode::Normal);
+                                self.set_status("Delete cancelled.");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(None);
+            }
+            InputMode::PropertyList => {
+                self.handle_property_list_key(key);
+                return Ok(None);
+            }
+            InputMode::GroupEditor => {
+                self.handle_group_editor_key(key);
+                return Ok(None);
+            }
+            InputMode::Normal => {}
+        }
+
+        match key.code {
+            KeyCode::Right | KeyCode::Tab => {
+                self.tab_index = (self.tab_index + 1) % Tab::ALL.len();
+                self.reset_list();
+            }
+            KeyCode::Left | KeyCode::BackTab => {
+                if self.tab_index == 0 {
+                    self.tab_index = Tab::ALL.len() - 1;
+                } else {
+                    self.tab_index -= 1;
+                }
+                self.reset_list();
+            }
+            KeyCode::Down => self.move_down(),
+            KeyCode::Up => self.move_up(),
+            KeyCode::Char('j') => self.detail_scroll = self.detail_scroll.saturating_add(1),
+            KeyCode::Char('k') => self.detail_scroll = self.detail_scroll.saturating_sub(1),
+            KeyCode::PageDown => {
+                for _ in 0..10 {
+                    self.move_down();
+                }
+            }
+            KeyCode::PageUp => {
+                for _ in 0..10 {
+                    self.move_up();
+                }
+            }
+            KeyCode::Home => {
+                if self.list_len() > 0 {
+                    self.list_state.select(Some(0));
+                    self.detail_scroll = 0;
+                }
+            }
+            KeyCode::End => {
+                let len = self.list_len();
+                if len > 0 {
+                    self.list_state.select(Some(len - 1));
+                    self.detail_scroll = 0;
+                }
+            }
+            KeyCode::Char('a') => self.start_add(),
+            KeyCode::Char('e') | KeyCode::Enter => {
+                if self.current_tab() != Tab::Overview {
+                    self.start_edit();
+                }
+            }
+            KeyCode::Char('x') | KeyCode::Delete => self.start_delete(),
+            KeyCode::Char('p') => {
+                if self.current_tab() == Tab::Plugins {
+                    self.open_plugin_prop_editor();
+                } else {
+                    self.set_status(
+                        "Press 'p' in the Plugins tab to edit plugin setting properties.",
+                    );
+                }
+            }
+            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('r') => match ExportArchive::load(&self.path) {
+                Ok(a) => {
+                    self.archive = a;
+                    self.dirty = false;
+                    self.reset_list();
+                    self.prop_editor = None;
+                    self.group_editor = None;
+                    self.pending_delete = None;
+                    self.set_mode(InputMode::Normal);
+                    self.set_status("Reloaded from disk.");
+                }
+                Err(e) => self.set_status(format!("Reload failed: {e}")),
+            },
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn update(&mut self, action: Action) -> color_eyre::Result<Option<Action>> {
+        let _ = action;
+        Ok(None)
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(0),
+                Constraint::Length(2),
+            ])
+            .split(area);
+
+        let titles: Vec<Line> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
+        let dirty_mark = if self.dirty { " *" } else { "" };
+        let tabs = Tabs::new(titles)
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                " Grayjay Export: {}{} ",
+                self.path.display(),
+                dirty_mark
+            )))
+            .select(self.tab_index)
+            .highlight_style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            );
+        frame.render_widget(tabs, chunks[0]);
+
+        if self.current_tab() == Tab::Overview {
+            let p = Paragraph::new(self.overview_text())
+                .block(Block::default().borders(Borders::ALL).title(" Overview "))
+                .wrap(Wrap { trim: false });
+            frame.render_widget(p, chunks[1]);
+        } else {
+            let body = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+                .split(chunks[1]);
+
+            let items: Vec<ListItem> = match self.current_tab() {
+                Tab::Settings => {
+                    let map = self
+                        .archive
+                        .settings
+                        .as_ref()
+                        .map(|s| s.to_property_map())
+                        .unwrap_or_default();
+                    map.iter()
+                        .map(|(k, v)| {
+                            let preview = truncate(&format_setting_value(v), 28);
+                            ListItem::new(format!("{k} = {preview}"))
+                        })
+                        .collect()
+                }
+                Tab::Subscriptions => self
+                    .archive
+                    .subscriptions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let name = s.rsplit('/').next().unwrap_or(s.as_str());
+                        ListItem::new(format!("{:>3}. {}", i + 1, name))
+                    })
+                    .collect(),
+                Tab::Groups => self
+                    .archive
+                    .subscription_groups
+                    .iter()
+                    .map(|g| {
+                        ListItem::new(format!("{} ({} URLs)", truncate(&g.name, 36), g.urls.len()))
+                    })
+                    .collect(),
+                Tab::History => self
+                    .archive
+                    .history
+                    .iter()
+                    .map(|h| {
+                        let t = if h.title.is_empty() { &h.url } else { &h.title };
+                        ListItem::new(truncate(t, 50))
+                    })
+                    .collect(),
+                Tab::Playlists => self
+                    .archive
+                    .playlists
+                    .iter()
+                    .map(|p| ListItem::new(truncate(p.lines().next().unwrap_or(""), 50)))
+                    .collect(),
+                Tab::Plugins => self
+                    .plugin_keys()
+                    .iter()
+                    .map(|k| {
+                        let url = self.archive.plugins.get(k).cloned().unwrap_or_default();
+                        let sc = self
+                            .archive
+                            .plugin_settings
+                            .get(k)
+                            .map(|m| m.len())
+                            .unwrap_or(0);
+                        ListItem::new(truncate(&format!("{url}  [{sc} props]"), 50))
+                    })
+                    .collect(),
+                Tab::Videos => self
+                    .archive
+                    .cache_videos
+                    .iter()
+                    .map(|v| {
+                        let name = v.name.as_deref().unwrap_or("<unnamed>");
+                        let author = v
+                            .author
+                            .as_ref()
+                            .and_then(|a| a.name.as_deref())
+                            .unwrap_or("");
+                        if author.is_empty() {
+                            ListItem::new(truncate(name, 50))
+                        } else {
+                            ListItem::new(truncate(&format!("{name} — {author}"), 50))
+                        }
+                    })
+                    .collect(),
+                Tab::Channels => self
+                    .archive
+                    .cache_channels
+                    .iter()
+                    .map(|c| {
+                        let name = c.name.as_deref().unwrap_or("<unnamed>");
+                        let subs = c.subscribers.map(|s| format!(" ({s})")).unwrap_or_default();
+                        ListItem::new(format!("{}{}", truncate(name, 40), subs))
+                    })
+                    .collect(),
+                Tab::Overview => vec![],
+            };
+
+            let list = List::new(items)
+                .block(Block::default().borders(Borders::ALL).title(format!(
+                    " {} ({}) ",
+                    self.current_tab().title(),
+                    self.list_len()
+                )))
+                .highlight_style(
+                    Style::default()
+                        .bg(Color::DarkGray)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .highlight_symbol("▶ ");
+            frame.render_stateful_widget(list, body[0], &mut self.list_state);
+
+            let detail = Paragraph::new(self.detail_text())
+                .block(Block::default().borders(Borders::ALL).title(" Detail "))
+                .wrap(Wrap { trim: false })
+                .scroll((self.detail_scroll, 0));
+            frame.render_widget(detail, body[1]);
+        }
+
+        let help = match self.current_tab() {
+            Tab::Plugins => {
+                " ←/→ tabs  ↑/↓ select  a add plugin  e edit URL  p plugin settings  x delete  s save  r reload  j/k scroll  q quit "
+            }
+            Tab::Settings => {
+                " ←/→ tabs  ↑/↓ select  a add property  e edit value  x delete property  s save  r reload  j/k scroll  q quit "
+            }
+            Tab::Groups => {
+                " ←/→ tabs  ↑/↓ select  a new group  e/Enter edit group  x delete group  s save  r reload  j/k scroll  q quit "
+            }
+            _ => {
+                " ←/→ tabs  ↑/↓ select  a add  e/Enter edit  x delete  s save  r reload  j/k scroll  q quit "
+            }
+        };
+        let status = Paragraph::new(vec![
+            Line::from(Span::styled(help, Style::default().fg(Color::DarkGray))),
+            Line::from(Span::styled(
+                self.status.clone(),
+                Style::default().fg(Color::Cyan),
+            )),
+        ])
+        .block(Block::default().borders(Borders::TOP));
+        frame.render_widget(status, chunks[2]);
+
+        match self.mode {
+            InputMode::Editing => self.draw_editor(frame, area),
+            InputMode::ConfirmDelete => self.draw_confirm(frame, area),
+            InputMode::PropertyList => self.draw_property_editor(frame, area),
+            InputMode::GroupEditor => self.draw_group_editor(frame, area),
+            InputMode::Normal => {}
+        }
+
+        Ok(())
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let s = s.replace('\n', " ");
+    let count = s.chars().count();
+    if count <= max {
+        return s;
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn new_group_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("group-{nanos:x}-{:x}", std::process::id())
+}
+
+fn summarize_image(image: &Option<Value>) -> String {
+    match image {
+        None => "none".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::Object(map)) => {
+            if let Some(preset) = map.get("presetName").and_then(|v| v.as_str()) {
+                format!("preset: {preset}")
+            } else if let Some(url) = map.get("url").and_then(|v| v.as_str()) {
+                format!("url: {}", truncate(url, 40))
+            } else if let Some(sub) = map.get("subscriptionUrl").and_then(|v| v.as_str()) {
+                format!("subscriptionUrl: {}", truncate(sub, 36))
+            } else {
+                format!("object ({} keys)", map.len())
+            }
+        }
+        Some(v) => truncate(&v.to_string(), 50),
+    }
+}
+
+fn group_detail_text(g: &SubscriptionGroup) -> Text<'static> {
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("Name: ", Style::default().fg(Color::Yellow)),
+            Span::raw(g.name.clone()),
+        ]),
+        Line::from(vec![
+            Span::styled("ID: ", Style::default().fg(Color::Yellow)),
+            Span::raw(g.id.clone()),
+        ]),
+        Line::from(vec![
+            Span::styled("Image: ", Style::default().fg(Color::Yellow)),
+            Span::raw(summarize_image(&g.image)),
+        ]),
+        Line::from(vec![
+            Span::styled("URLs: ", Style::default().fg(Color::Yellow)),
+            Span::raw(g.urls.len().to_string()),
+        ]),
+        Line::from(vec![
+            Span::styled("Last change: ", Style::default().fg(Color::Yellow)),
+            Span::raw(g.last_change.to_string()),
+        ]),
+        Line::from(vec![
+            Span::styled("Created: ", Style::default().fg(Color::Yellow)),
+            Span::raw(g.creation_time.to_string()),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Press 'e'/Enter to open group editor (add/edit/remove URLs, rename).",
+            Style::default().fg(Color::Cyan),
+        )),
+    ];
+    if let Some(img) = &g.image {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Image details:",
+            Style::default().fg(Color::Yellow),
+        )));
+        let body = serde_json::to_string_pretty(img).unwrap_or_else(|_| img.to_string());
+        for l in body.lines() {
+            lines.push(Line::from(l.to_string()));
+        }
+    }
+    if !g.urls.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "URLs:",
+            Style::default().fg(Color::Yellow),
+        )));
+        for (i, url) in g.urls.iter().enumerate() {
+            lines.push(Line::from(format!("{:>3}. {}", i + 1, url)));
+        }
+    }
+    Text::from(lines)
+}
+
+fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'static> {
+    match selected {
+        0 => {
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    "Group name",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(g.name.clone()),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Press 'e' or Enter to rename this group.",
+                    Style::default().fg(Color::Cyan),
+                )),
+            ];
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("ID: {}", g.id)));
+            lines.push(Line::from(format!("URLs: {}", g.urls.len())));
+            Text::from(lines)
+        }
+        1 => Text::from(vec![
+            Line::from(Span::styled(
+                "Group ID (read-only)",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(g.id.clone()),
+            Line::from(""),
+            Line::from("The group ID is preserved as-is."),
+        ]),
+        2 => {
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    "Group image (read-only)",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(format!("Summary: {}", summarize_image(&g.image))),
+            ];
+            if let Some(img) = &g.image {
+                lines.push(Line::from(""));
+                let body = serde_json::to_string_pretty(img).unwrap_or_else(|_| img.to_string());
+                for l in body.lines() {
+                    lines.push(Line::from(l.to_string()));
+                }
+            } else {
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "No image set. Existing image shapes are preserved.",
+                ));
+            }
+            Text::from(lines)
+        }
+        idx => {
+            let url_idx = idx.saturating_sub(3);
+            if let Some(url) = g.urls.get(url_idx) {
+                Text::from(vec![
+                    Line::from(Span::styled(
+                        format!("URL #{}", url_idx + 1),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(""),
+                    Line::from(url.clone()),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "Press 'e'/Enter to edit, 'x' to remove, 'a' to add another URL.",
+                        Style::default().fg(Color::Cyan),
+                    )),
+                ])
+            } else {
+                Text::from(vec![
+                    Line::from(Span::styled(
+                        "URLs",
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(""),
+                    Line::from(format!("This group has {} URLs.", g.urls.len())),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "Press 'a' to add a URL.",
+                        Style::default().fg(Color::Cyan),
+                    )),
+                ])
+            }
+        }
+    }
+}
