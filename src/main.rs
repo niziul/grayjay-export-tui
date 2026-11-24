@@ -12,6 +12,7 @@ mod config;
 mod errors;
 mod logging;
 mod model;
+mod theme;
 mod tui;
 
 #[tokio::main]

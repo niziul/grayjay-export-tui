@@ -6,5 +6,6 @@
       "<Ctrl-c>": "Quit",
       "<Ctrl-z>": "Suspend"
     }
-  }
+  },
+  "theme": "midnight"
 }

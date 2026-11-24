@@ -6,16 +6,32 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, de::Deserializer};
 use tracing::error;
 
-use crate::{action::Action, app::Mode};
+use crate::{action::Action, app::Mode, theme::ThemeName};
 
 const CONFIG: &str = include_str!("../.config/config.json5");
 
-#[derive(Clone, Debug, Deserialize, Default)]
+fn default_theme() -> String {
+    "midnight".to_string()
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub data_dir: PathBuf,
     #[serde(default)]
     pub config_dir: PathBuf,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            config_dir: PathBuf::new(),
+            theme: default_theme(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -42,6 +58,10 @@ pub static CONFIG_FOLDER: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
 });
 
 impl Config {
+    pub fn theme_name(&self) -> ThemeName {
+        ThemeName::parse(&self.config.theme)
+    }
+
     pub fn new() -> color_eyre::Result<Self, config::ConfigError> {
         let default_config: Config = json5::from_str(CONFIG).unwrap();
         let data_dir = get_data_dir();
@@ -494,6 +514,17 @@ mod tests {
     fn test_parse_color_unknown() {
         let color = parse_color("unknown");
         assert_eq!(color, None);
+    }
+
+    #[test]
+    fn test_config_theme() -> color_eyre::Result<()> {
+        let c = Config::new()?;
+        assert_eq!(c.theme_name(), ThemeName::Midnight);
+        assert_eq!(
+            ThemeName::parse(&c.config.theme),
+            ThemeName::parse("midnight")
+        );
+        Ok(())
     }
 
     #[test]
