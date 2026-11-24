@@ -1,0 +1,23 @@
+# AGENTS.md
+
+## Verification
+- CI (`.github/workflows/ci.yml`) uses the **nightly** toolchain; there is no `rust-toolchain` file.
+- Tests: `cargo test --locked --all-features --workspace` (14 tests, all in `src/config.rs`); focused: `cargo test <test_name>`.
+- Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
+- Baseline is not clean locally (stable 1.100): `fmt --check` reports diffs in `src/model.rs`, and clippy `-D warnings` fails on pre-existing lints (unused `human-panic` dep, unused builder methods, style lints). Check the baseline before attributing failures to your change; avoid repo-wide reformatting that creates unrelated diffs.
+
+## Wiring
+- Single binary crate: `src/main.rs` parses CLI and loads the zip up front; `src/app.rs` runs the event/action loop; `src/tui.rs` owns the crossterm event task; `src/components.rs` defines the `Component` trait.
+- `src/components/explorer.rs` is the only component and owns all archive editing UI. It has its own `InputMode` and sends `Action::SetEditing` so `App` bypasses configured keybindings while a modal editor is open. Key handling outside `Mode::Normal` lives in Explorer, not in config.
+- `.config/config.json5` is compiled in via `include_str!` in `src/config.rs` and merged with user config; its keybindings are Normal-mode quit/suspend only.
+
+## Paths and logging
+- Env vars are derived from the crate name: `GRAYJAY_EXPORT_TUI_CONFIG`, `GRAYJAY_EXPORT_TUI_DATA`, `GRAYJAY_EXPORT_TUI_LOG_LEVEL`. `.envrc` exports stale `COMPONENT_GENERATED_*` names and has no effect on the running app.
+- Fallbacks are `./.config` and `./.data`; logs go to `grayjay_export_tui.log` in the data dir. `RUST_LOG` takes precedence over the app log-level var.
+
+## Archive I/O
+- `src/model.rs` `ExportArchive::load/save` map fixed zip entry names; unmodeled entries are preserved via `extra_entries`. `history` and `stores/subscription_groups` are JSON string arrays holding serialized JSON, parsed a second time.
+- Explorer's `s` saves to the CLI path, replacing the input zip in place (no backup or atomic write). `r` reloads from disk and discards unsaved edits.
+
+## Template leftovers
+- `README.md` and `.github/workflows/cd.yml` are component-template stubs; `cd.yml` packages `component-generated` while the crate's binary is `grayjay_export_tui`. Do not use them as release guidance without reconciling.
