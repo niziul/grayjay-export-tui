@@ -19,8 +19,15 @@ use crate::{
         ExportArchive, HistoryEntry, SubscriptionGroup, format_plugin_setting_value,
         format_setting_value, parse_plugin_setting_value, parse_setting_value,
     },
+    theme::{Theme, ThemeName},
     tui::Event,
 };
+
+const BANNER: [&str; 3] = [
+    " ██████╗██████╗  █████╗ ██╗   ██╗██╗   ██╗██████╗ ██╗   ██╗",
+    "██╔════╝╚════██╗██╔══██╗╚██╗ ██╔╝╚██╗ ██╔╝╚════██╗╚██╗ ██╔╝",
+    "██║  ███╗ █████╔╝███████║ ╚████╔╝  ╚████╔╝  █████╔╝ ╚████╔╝ ",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -71,6 +78,8 @@ enum InputMode {
     ConfirmDelete,
     PropertyList,
     GroupEditor,
+    Help,
+    ConfigMenu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +121,41 @@ struct EditState {
 enum PropTarget {
     GlobalSettings,
     PluginSettings(String),
+}
+
+impl PropTarget {
+    fn label(&self) -> String {
+        match self {
+            Self::GlobalSettings => "archive settings".to_string(),
+            Self::PluginSettings(id) => format!("plugin settings for {}", truncate(id, 24)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigMenuItem {
+    Theme,
+    ArchiveSettings,
+    PluginSettings,
+    Paths,
+}
+
+impl ConfigMenuItem {
+    const ALL: [Self; 4] = [
+        Self::Theme,
+        Self::ArchiveSettings,
+        Self::PluginSettings,
+        Self::Paths,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "Color theme",
+            Self::ArchiveSettings => "Archive settings",
+            Self::PluginSettings => "Plugin settings",
+            Self::Paths => "Config & data paths",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +212,9 @@ pub struct Explorer {
     prop_editor: Option<PropEditorState>,
     group_editor: Option<GroupEditorState>,
     pending_delete: Option<DeleteTarget>,
+    theme_name: ThemeName,
+    help_scroll: u16,
+    config_menu_selected: usize,
 }
 
 impl Explorer {
@@ -189,6 +236,126 @@ impl Explorer {
             prop_editor: None,
             group_editor: None,
             pending_delete: None,
+            theme_name: ThemeName::default(),
+            help_scroll: 0,
+            config_menu_selected: 0,
+        }
+    }
+
+    fn theme(&self) -> Theme {
+        Theme::new(self.theme_name)
+    }
+
+    fn set_theme(&mut self, name: ThemeName) {
+        if self.theme_name != name {
+            self.theme_name = name;
+            self.set_status(format!("Theme: {}.", name.label()));
+        }
+    }
+
+    fn cycle_theme(&mut self) {
+        let next = self.theme_name.next();
+        self.set_theme(next);
+    }
+
+    fn config_menu_item(&self) -> ConfigMenuItem {
+        ConfigMenuItem::ALL[self.config_menu_selected.min(ConfigMenuItem::ALL.len() - 1)]
+    }
+
+    fn open_property_editor_at(&mut self, target: PropTarget, selected: usize) {
+        if matches!(target, PropTarget::GlobalSettings) {
+            self.archive.ensure_settings();
+        }
+        let label = target.label();
+        self.prop_editor = Some(PropEditorState {
+            target,
+            selected,
+            detail_scroll: 0,
+        });
+        self.set_mode(InputMode::PropertyList);
+        self.set_status(format!(
+            "Editing {label}. a add, e edit, x delete, Esc back."
+        ));
+    }
+
+    fn activate_config_item(&mut self) {
+        match self.config_menu_item() {
+            ConfigMenuItem::Theme => self.cycle_theme(),
+            ConfigMenuItem::ArchiveSettings => {
+                self.open_property_editor_at(PropTarget::GlobalSettings, 0);
+            }
+            ConfigMenuItem::PluginSettings => {
+                let Some(id) = self
+                    .plugin_keys()
+                    .get(self.selected().unwrap_or(0))
+                    .cloned()
+                else {
+                    self.set_status("No plugin available to configure.");
+                    return;
+                };
+                self.open_property_editor_at(PropTarget::PluginSettings(id), 0);
+            }
+            ConfigMenuItem::Paths => {
+                self.set_status(format!(
+                    "Config: {} · Data: {}",
+                    crate::config::get_config_dir().display(),
+                    crate::config::get_data_dir().display()
+                ));
+            }
+        }
+    }
+
+    fn handle_config_menu_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.set_mode(InputMode::Normal);
+                self.set_status("Closed config menu.");
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.config_menu_selected = self.config_menu_selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.config_menu_selected =
+                    (self.config_menu_selected + 1).min(ConfigMenuItem::ALL.len() - 1);
+            }
+            KeyCode::Left | KeyCode::Char('h')
+                if self.config_menu_item() == ConfigMenuItem::Theme =>
+            {
+                self.set_theme(self.theme_name.previous());
+            }
+            KeyCode::Right | KeyCode::Char('l')
+                if self.config_menu_item() == ConfigMenuItem::Theme =>
+            {
+                self.cycle_theme();
+            }
+            KeyCode::Char(c @ ('1'..='4')) if self.config_menu_item() == ConfigMenuItem::Theme => {
+                if let Some(index) = c.to_digit(10) {
+                    self.set_theme(
+                        ThemeName::ALL[(index as usize)
+                            .saturating_sub(1)
+                            .min(ThemeName::ALL.len() - 1)],
+                    );
+                }
+            }
+            KeyCode::Char('t') => self.cycle_theme(),
+            KeyCode::Enter => self.activate_config_item(),
+            _ => {}
+        }
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => {
+                self.set_mode(InputMode::Normal);
+                self.set_status("Closed help.");
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.help_scroll = self.help_scroll.saturating_add(1);
+            }
+            _ => {}
         }
     }
 
@@ -296,15 +463,10 @@ impl Explorer {
     fn start_add(&mut self) {
         match self.current_tab() {
             Tab::Overview => self.set_status("Overview is read-only."),
-            Tab::Settings => self.begin_edit(EditState {
-                kind: EditKind::GlobalPropKey,
-                buffer: String::new(),
-                is_new: true,
-                temp: vec![],
-                index: None,
-                aux: Some("global".into()),
-                prompt: "Add setting property - name/key (Enter next, Esc cancel):".into(),
-            }),
+            Tab::Settings => {
+                self.open_property_editor_at(PropTarget::GlobalSettings, 0);
+                self.start_prop_add();
+            }
             Tab::Subscriptions => self.begin_edit(EditState {
                 kind: EditKind::Subscription,
                 buffer: String::new(),
@@ -400,25 +562,9 @@ impl Explorer {
             Tab::Settings => {
                 let keys = self.settings_keys();
                 if let Some(key) = keys.get(i).cloned() {
-                    let value_str = self
-                        .archive
-                        .settings
-                        .as_ref()
-                        .and_then(|s| s.to_property_map().get(&key).cloned())
-                        .map(|v| format_setting_value(&v))
-                        .unwrap_or_default();
-                    self.begin_edit(EditState {
-                        kind: EditKind::GlobalPropValue,
-                        buffer: value_str,
-                        is_new: false,
-                        temp: vec![key.clone()],
-                        index: Some(i),
-                        aux: Some("global".into()),
-                        prompt: format!(
-                            "Edit setting '{}' (JSON literal or plain text, Enter save, Esc cancel):",
-                            key
-                        ),
-                    });
+                    let selected = keys.iter().position(|k| k == &key).unwrap_or(0);
+                    self.open_property_editor_at(PropTarget::GlobalSettings, selected);
+                    self.start_prop_edit();
                 }
             }
             Tab::Subscriptions => {
@@ -514,8 +660,13 @@ impl Explorer {
             self.set_status("Nothing to delete in Overview.");
             return;
         }
-        if self.selected().is_none() {
+        let Some(i) = self.selected() else {
             self.set_status("Nothing selected.");
+            return;
+        };
+        if self.current_tab() == Tab::Settings {
+            self.open_property_editor_at(PropTarget::GlobalSettings, i);
+            self.start_prop_delete();
             return;
         }
         self.pending_delete = Some(DeleteTarget::Item);
@@ -1456,6 +1607,7 @@ impl Explorer {
     // ---- Detail & overview ----
 
     fn detail_text(&self) -> Text<'static> {
+        let theme = self.theme();
         let Some(i) = self.selected() else {
             return Text::from("No selection. Use 'a' to add an item.");
         };
@@ -1471,11 +1623,11 @@ impl Explorer {
                         .and_then(|s| s.to_property_map().get(key).cloned());
                     let mut lines = vec![
                         Line::from(vec![
-                            Span::styled("Property: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Property: ", Style::default().fg(theme.title)),
                             Span::raw(key.clone()),
                         ]),
                         Line::from(""),
-                        Line::from(Span::styled("Value:", Style::default().fg(Color::Yellow))),
+                        Line::from(Span::styled("Value:", Style::default().fg(theme.title))),
                     ];
                     let body = match val {
                         Some(v) => serde_json::to_string_pretty(&v)
@@ -1501,7 +1653,7 @@ impl Explorer {
                 .archive
                 .subscription_groups
                 .get(i)
-                .map(group_detail_text)
+                .map(|g| group_detail_text(g, theme))
                 .unwrap_or_else(|| Text::from("(none)")),
             Tab::History => self
                 .archive
@@ -1510,7 +1662,7 @@ impl Explorer {
                 .map(|h| {
                     Text::from(vec![
                         Line::from(vec![
-                            Span::styled("Title: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Title: ", Style::default().fg(theme.title)),
                             Span::raw(if h.title.is_empty() {
                                 "(empty)".into()
                             } else {
@@ -1518,20 +1670,20 @@ impl Explorer {
                             }),
                         ]),
                         Line::from(vec![
-                            Span::styled("URL: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("URL: ", Style::default().fg(theme.title)),
                             Span::raw(h.url.clone()),
                         ]),
                         Line::from(vec![
-                            Span::styled("Datetime: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Datetime: ", Style::default().fg(theme.title)),
                             Span::raw(format!("{} (unix)", h.datetime)),
                         ]),
                         Line::from(vec![
-                            Span::styled("Position: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Position: ", Style::default().fg(theme.title)),
                             Span::raw(format!("{} s", h.position)),
                         ]),
                         Line::from(""),
                         Line::from(vec![
-                            Span::styled("Raw: ", Style::default().fg(Color::DarkGray)),
+                            Span::styled("Raw: ", Style::default().fg(theme.muted)),
                             Span::raw(h.to_raw()),
                         ]),
                     ])
@@ -1562,15 +1714,15 @@ impl Explorer {
                         .unwrap_or_else(|| "{}".into());
                     let mut lines = vec![
                         Line::from(vec![
-                            Span::styled("ID: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("ID: ", Style::default().fg(theme.title)),
                             Span::raw(k.clone()),
                         ]),
                         Line::from(vec![
-                            Span::styled("Config URL: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Config URL: ", Style::default().fg(theme.title)),
                             Span::raw(url),
                         ]),
                         Line::from(vec![
-                            Span::styled("Settings: ", Style::default().fg(Color::Yellow)),
+                            Span::styled("Settings: ", Style::default().fg(theme.title)),
                             Span::raw(format!(
                                 "{settings_count} properties (press 'p' to edit properties)"
                             )),
@@ -1578,7 +1730,7 @@ impl Explorer {
                         Line::from(""),
                         Line::from(Span::styled(
                             "Plugin settings values:",
-                            Style::default().fg(Color::Cyan),
+                            Style::default().fg(theme.accent),
                         )),
                     ];
                     for l in settings.lines() {
@@ -1607,6 +1759,7 @@ impl Explorer {
     }
 
     fn overview_text(&self) -> Text<'static> {
+        let theme = self.theme();
         let a = &self.archive;
         let version = a
             .export_info
@@ -1618,7 +1771,7 @@ impl Explorer {
             Line::from(Span::styled(
                 "Export summary",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme.title)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(format!("  File:        {}", self.path.display())),
@@ -1631,7 +1784,7 @@ impl Explorer {
             Line::from(Span::styled(
                 "Contents",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme.title)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(format!("  Settings properties: {}", settings_count)),
@@ -1650,7 +1803,7 @@ impl Explorer {
             Line::from(Span::styled(
                 "Tips",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from("  Use ←/→ or Tab to switch sections."),
@@ -1668,7 +1821,226 @@ impl Explorer {
         Text::from(lines)
     }
 
+    fn draw_banner(&self, frame: &mut Frame, area: Rect, theme: Theme) {
+        let colors = [theme.banner, theme.accent_alt, theme.title];
+        for (i, raw) in BANNER.iter().enumerate().take(area.height as usize) {
+            let line = truncate(raw, area.width as usize);
+            let rect = Rect {
+                x: area.x,
+                y: area.y + i as u16,
+                width: area.width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    line,
+                    Style::default().fg(colors[i]).add_modifier(Modifier::BOLD),
+                ))),
+                rect,
+            );
+        }
+    }
+
+    fn help_text(&self) -> Text<'static> {
+        let theme = self.theme();
+        let heading = |text: &'static str| {
+            Line::from(Span::styled(
+                text,
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        };
+        let row = |keys: &str, description: &str| {
+            Line::from(vec![
+                Span::styled(
+                    format!("{keys:<14}"),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(description.to_string()),
+            ])
+        };
+
+        let lines = vec![
+            heading("GLOBAL"),
+            row("←/→, Tab", "switch section"),
+            row("↑/↓, j/k", "move selection / scroll detail"),
+            row("a / e / x", "add / edit / delete item"),
+            row("s / r", "save zip / reload from disk"),
+            row("c", "config menu (theme and property editors)"),
+            row("t", "cycle color theme"),
+            row("? / F1", "show this help"),
+            row("q / Ctrl-C", "quit"),
+            Line::from(""),
+            heading("SECTIONS"),
+            row("Settings", "properties open in the shared property editor"),
+            row("Plugins", "press p to edit the selected plugin's settings"),
+            row("Groups", "press e/Enter to edit name and URLs"),
+            row("Overview", "read-only archive summary"),
+            Line::from(""),
+            heading("MODALS"),
+            row("Enter", "confirm / next field / single-line save"),
+            row("Ctrl-S", "save multiline and JSON editors"),
+            row("Esc", "cancel edit or close overlay"),
+            row("y / n", "confirm or cancel delete"),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Configured keybindings apply only in Normal mode; modal keys are handled by the UI.",
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        Text::from(lines)
+    }
+
+    fn config_detail_text(&self) -> Text<'static> {
+        let theme = self.theme();
+        match self.config_menu_item() {
+            ConfigMenuItem::Theme => Text::from(vec![
+                Line::from(Span::styled(
+                    theme.name.label(),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    Span::raw("Accent   "),
+                    Span::styled("████", Style::default().fg(theme.accent)),
+                ]),
+                Line::from(vec![
+                    Span::raw("Heading  "),
+                    Span::styled("████", Style::default().fg(theme.title)),
+                ]),
+                Line::from(vec![
+                    Span::raw("Border   "),
+                    Span::styled("████", Style::default().fg(theme.border)),
+                ]),
+                Line::from(""),
+                Line::from("←/→ or 1-4 pick a theme; t cycles from any section."),
+            ]),
+            ConfigMenuItem::ArchiveSettings => Text::from(vec![
+                Line::from("Settings stored inside the export zip."),
+                Line::from(""),
+                Line::from("Enter opens the shared property editor."),
+                Line::from("Use a / e / x to add, edit, or remove properties."),
+                Line::from("Press s in the main view to save the archive."),
+            ]),
+            ConfigMenuItem::PluginSettings => Text::from(vec![
+                Line::from("Settings for the currently selected plugin."),
+                Line::from(""),
+                Line::from("Enter opens the same property editor used by"),
+                Line::from("archive settings, with the plugin as target."),
+            ]),
+            ConfigMenuItem::Paths => Text::from(vec![
+                Line::from(vec![
+                    Span::styled("Config: ", Style::default().fg(theme.title)),
+                    Span::raw(crate::config::get_config_dir().display().to_string()),
+                ]),
+                Line::from(vec![
+                    Span::styled("Data:   ", Style::default().fg(theme.title)),
+                    Span::raw(crate::config::get_data_dir().display().to_string()),
+                ]),
+                Line::from(""),
+                Line::from("Set GRAYJAY_EXPORT_TUI_CONFIG / _DATA to override."),
+            ]),
+        }
+    }
+
+    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(78, 85, area);
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.accent))
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .title(" Help ")
+            .title_bottom(Line::from(" Esc close · j/k scroll ").right_aligned());
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let help = Paragraph::new(self.help_text())
+            .wrap(Wrap { trim: false })
+            .scroll((self.help_scroll, 0));
+        frame.render_widget(help, inner);
+    }
+
+    fn draw_config_menu(&self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(76, 70, area);
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(theme.accent))
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .title(" Config ")
+            .title_bottom(Line::from(" ↑/↓ select · Enter open · Esc close ").right_aligned());
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1)])
+            .split(inner);
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(chunks[0]);
+
+        let items: Vec<ListItem> = ConfigMenuItem::ALL
+            .iter()
+            .map(|item| {
+                let value = match item {
+                    ConfigMenuItem::Theme => self.theme_name.label().to_string(),
+                    ConfigMenuItem::ArchiveSettings => {
+                        format!("{} properties", self.settings_keys().len())
+                    }
+                    ConfigMenuItem::PluginSettings => {
+                        format!("{} plugins", self.archive.plugins.len())
+                    }
+                    ConfigMenuItem::Paths => "config / data".to_string(),
+                };
+                ListItem::new(format!("{:<20} {}", item.label(), truncate(&value, 30)))
+            })
+            .collect();
+        let mut list_state = ListState::default();
+        list_state.select(Some(self.config_menu_selected));
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border))
+                    .title(" Options "),
+            )
+            .highlight_style(
+                Style::default()
+                    .fg(theme.text)
+                    .bg(theme.selected_bg)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, body[0], &mut list_state);
+
+        let detail = Paragraph::new(self.config_detail_text())
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border))
+                    .title(" Details "),
+            )
+            .wrap(Wrap { trim: false });
+        frame.render_widget(detail, body[1]);
+
+        let hint = Paragraph::new(Line::from(Span::styled(
+            " ←/→ theme  a/e/x property editors  t cycle theme ",
+            Style::default().fg(theme.muted),
+        )));
+        frame.render_widget(hint, chunks[1]);
+    }
+
     fn draw_editor(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
         let Some(edit) = &self.edit else {
             return;
         };
@@ -1686,7 +2058,8 @@ impl Explorer {
             .borders(Borders::ALL)
             .title(format!(" {} ", edit.prompt))
             .title_bottom(Line::from(bottom_hint).right_aligned())
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
         let inner = block.inner(popup_area);
         f.render_widget(block, popup_area);
 
@@ -1694,11 +2067,12 @@ impl Explorer {
         display.push('█');
         let p = Paragraph::new(display)
             .wrap(Wrap { trim: false })
-            .style(Style::default().fg(Color::White));
+            .style(Style::default().fg(theme.text));
         f.render_widget(p, inner);
     }
 
     fn draw_confirm(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
         let popup = centered_rect(50, 20, area);
         f.render_widget(Clear, popup);
         let msg = match self.pending_delete {
@@ -1711,7 +2085,8 @@ impl Explorer {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(" Confirm Delete ")
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
         let text = Paragraph::new(msg)
             .block(block)
             .alignment(Alignment::Center)
@@ -1720,6 +2095,7 @@ impl Explorer {
     }
 
     fn draw_property_editor(&self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme();
         let Some(pstate) = &self.prop_editor else {
             return;
         };
@@ -1733,7 +2109,8 @@ impl Explorer {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
 
@@ -1782,7 +2159,7 @@ impl Explorer {
             .block(Block::default().borders(Borders::ALL).title(" Properties "))
             .highlight_style(
                 Style::default()
-                    .bg(Color::DarkGray)
+                    .bg(theme.selected_bg)
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol("▶ ");
@@ -1792,11 +2169,11 @@ impl Explorer {
             if let Some(key) = keys.get(pstate.selected.min(keys.len().saturating_sub(1))) {
                 let mut lines = vec![
                     Line::from(vec![
-                        Span::styled("Key: ", Style::default().fg(Color::Yellow)),
+                        Span::styled("Key: ", Style::default().fg(theme.title)),
                         Span::raw(key.clone()),
                     ]),
                     Line::from(""),
-                    Line::from(Span::styled("Value:", Style::default().fg(Color::Yellow))),
+                    Line::from(Span::styled("Value:", Style::default().fg(theme.title))),
                 ];
                 let body_str = match &pstate.target {
                     PropTarget::GlobalSettings => self
@@ -1833,12 +2210,13 @@ impl Explorer {
         let help = " ↑/↓ select  a add property  e edit value  x delete property  j/k scroll  s save  Esc back ";
         let help_p = Paragraph::new(Line::from(Span::styled(
             help,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
         frame.render_widget(help_p, chunks[1]);
     }
 
     fn draw_group_editor(&self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme();
         let Some(ge) = &self.group_editor else {
             return;
         };
@@ -1852,7 +2230,8 @@ impl Explorer {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(title)
-            .style(Style::default().bg(Color::Black));
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
 
@@ -1892,13 +2271,13 @@ impl Explorer {
             )
             .highlight_style(
                 Style::default()
-                    .bg(Color::DarkGray)
+                    .bg(theme.selected_bg)
                     .add_modifier(Modifier::BOLD),
             )
             .highlight_symbol("▶ ");
         frame.render_stateful_widget(list, body[0], &mut lstate);
 
-        let detail = Paragraph::new(group_editor_detail_text(g, ge.selected))
+        let detail = Paragraph::new(group_editor_detail_text(g, ge.selected, theme))
             .block(Block::default().borders(Borders::ALL).title(" Details "))
             .wrap(Wrap { trim: false })
             .scroll((ge.detail_scroll, 0));
@@ -1908,7 +2287,7 @@ impl Explorer {
             " ↑/↓ select  a add URL  e edit name/URL  x remove URL  j/k scroll  s save  Esc back ";
         let help_p = Paragraph::new(Line::from(Span::styled(
             help,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
         frame.render_widget(help_p, chunks[1]);
     }
@@ -1921,6 +2300,7 @@ impl Component for Explorer {
     }
 
     fn register_config_handler(&mut self, config: Config) -> color_eyre::Result<()> {
+        self.theme_name = config.theme_name();
         self.config = config;
         Ok(())
     }
@@ -1976,10 +2356,29 @@ impl Component for Explorer {
                 self.handle_group_editor_key(key);
                 return Ok(None);
             }
+            InputMode::Help => {
+                self.handle_help_key(key);
+                return Ok(None);
+            }
+            InputMode::ConfigMenu => {
+                self.handle_config_menu_key(key);
+                return Ok(None);
+            }
             InputMode::Normal => {}
         }
 
         match key.code {
+            KeyCode::Char('?') | KeyCode::F(1) => {
+                self.help_scroll = 0;
+                self.set_mode(InputMode::Help);
+                self.set_status("Help: ↑/↓ or j/k scroll, Esc close.");
+            }
+            KeyCode::Char('c') => {
+                self.config_menu_selected = 0;
+                self.set_mode(InputMode::ConfigMenu);
+                self.set_status("Config: ↑/↓ select, ←/→ theme, Enter open, Esc close.");
+            }
+            KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Right | KeyCode::Tab => {
                 self.tab_index = (self.tab_index + 1) % Tab::ALL.len();
                 self.reset_list();
@@ -2060,41 +2459,52 @@ impl Component for Explorer {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
+        let theme = self.theme();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
+                Constraint::Length(3),
                 Constraint::Length(3),
                 Constraint::Min(0),
                 Constraint::Length(2),
             ])
             .split(area);
 
+        self.draw_banner(frame, chunks[0], theme);
+
         let titles: Vec<Line> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
         let dirty_mark = if self.dirty { " *" } else { "" };
         let tabs = Tabs::new(titles)
-            .block(Block::default().borders(Borders::ALL).title(format!(
-                " Grayjay Export: {}{} ",
-                self.path.display(),
-                dirty_mark
-            )))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border))
+                    .style(Style::default().fg(theme.text))
+                    .title(format!(
+                        " Grayjay Export · {} · {}{} ",
+                        self.theme_name.label(),
+                        self.path.display(),
+                        dirty_mark
+                    )),
+            )
             .select(self.tab_index)
             .highlight_style(
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             );
-        frame.render_widget(tabs, chunks[0]);
+        frame.render_widget(tabs, chunks[1]);
 
         if self.current_tab() == Tab::Overview {
             let p = Paragraph::new(self.overview_text())
                 .block(Block::default().borders(Borders::ALL).title(" Overview "))
                 .wrap(Wrap { trim: false });
-            frame.render_widget(p, chunks[1]);
+            frame.render_widget(p, chunks[2]);
         } else {
             let body = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-                .split(chunks[1]);
+                .split(chunks[2]);
 
             let items: Vec<ListItem> = match self.current_tab() {
                 Tab::Settings => {
@@ -2197,7 +2607,7 @@ impl Component for Explorer {
                 )))
                 .highlight_style(
                     Style::default()
-                        .bg(Color::DarkGray)
+                        .bg(theme.selected_bg)
                         .add_modifier(Modifier::BOLD),
                 )
                 .highlight_symbol("▶ ");
@@ -2210,35 +2620,46 @@ impl Component for Explorer {
             frame.render_widget(detail, body[1]);
         }
 
-        let help = match self.current_tab() {
-            Tab::Plugins => {
-                " ←/→ tabs  ↑/↓ select  a add plugin  e edit URL  p plugin settings  x delete  s save  r reload  j/k scroll  q quit "
-            }
-            Tab::Settings => {
-                " ←/→ tabs  ↑/↓ select  a add property  e edit value  x delete property  s save  r reload  j/k scroll  q quit "
-            }
-            Tab::Groups => {
-                " ←/→ tabs  ↑/↓ select  a new group  e/Enter edit group  x delete group  s save  r reload  j/k scroll  q quit "
-            }
-            _ => {
-                " ←/→ tabs  ↑/↓ select  a add  e/Enter edit  x delete  s save  r reload  j/k scroll  q quit "
-            }
+        let section_help = match self.current_tab() {
+            Tab::Plugins => "a add · e edit · p plugin settings · x delete",
+            Tab::Settings => "a add · e edit · x delete properties",
+            Tab::Groups => "a new group · e/Enter group editor · x delete",
+            _ => "a add · e/Enter edit · x delete",
+        };
+        let help = format!(
+            " ←/→ sections · ↑/↓ select · {section_help} · s save · r reload · c config · t theme · ? help · q quit "
+        );
+        let status_text = self.status.clone();
+        let status_color = if status_text.contains("failed") || status_text.contains("rror") {
+            theme.error
+        } else if status_text.contains("Saved")
+            || status_text.contains("added")
+            || status_text.contains("updated")
+            || status_text.contains("created")
+            || status_text.contains("Theme:")
+        {
+            theme.success
+        } else {
+            theme.accent
         };
         let status = Paragraph::new(vec![
-            Line::from(Span::styled(help, Style::default().fg(Color::DarkGray))),
-            Line::from(Span::styled(
-                self.status.clone(),
-                Style::default().fg(Color::Cyan),
-            )),
+            Line::from(Span::styled(help, Style::default().fg(theme.muted))),
+            Line::from(Span::styled(status_text, Style::default().fg(status_color))),
         ])
-        .block(Block::default().borders(Borders::TOP));
-        frame.render_widget(status, chunks[2]);
+        .block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(theme.border)),
+        );
+        frame.render_widget(status, chunks[3]);
 
         match self.mode {
             InputMode::Editing => self.draw_editor(frame, area),
             InputMode::ConfirmDelete => self.draw_confirm(frame, area),
             InputMode::PropertyList => self.draw_property_editor(frame, area),
             InputMode::GroupEditor => self.draw_group_editor(frame, area),
+            InputMode::Help => self.draw_help(frame, area),
+            InputMode::ConfigMenu => self.draw_config_menu(frame, area),
             InputMode::Normal => {}
         }
 
@@ -2311,43 +2732,43 @@ fn summarize_image(image: &Option<Value>) -> String {
     }
 }
 
-fn group_detail_text(g: &SubscriptionGroup) -> Text<'static> {
+fn group_detail_text(g: &SubscriptionGroup, theme: Theme) -> Text<'static> {
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("Name: ", Style::default().fg(Color::Yellow)),
+            Span::styled("Name: ", Style::default().fg(theme.title)),
             Span::raw(g.name.clone()),
         ]),
         Line::from(vec![
-            Span::styled("ID: ", Style::default().fg(Color::Yellow)),
+            Span::styled("ID: ", Style::default().fg(theme.title)),
             Span::raw(g.id.clone()),
         ]),
         Line::from(vec![
-            Span::styled("Image: ", Style::default().fg(Color::Yellow)),
+            Span::styled("Image: ", Style::default().fg(theme.title)),
             Span::raw(summarize_image(&g.image)),
         ]),
         Line::from(vec![
-            Span::styled("URLs: ", Style::default().fg(Color::Yellow)),
+            Span::styled("URLs: ", Style::default().fg(theme.title)),
             Span::raw(g.urls.len().to_string()),
         ]),
         Line::from(vec![
-            Span::styled("Last change: ", Style::default().fg(Color::Yellow)),
+            Span::styled("Last change: ", Style::default().fg(theme.title)),
             Span::raw(g.last_change.to_string()),
         ]),
         Line::from(vec![
-            Span::styled("Created: ", Style::default().fg(Color::Yellow)),
+            Span::styled("Created: ", Style::default().fg(theme.title)),
             Span::raw(g.creation_time.to_string()),
         ]),
         Line::from(""),
         Line::from(Span::styled(
             "Press 'e'/Enter to open group editor (add/edit/remove URLs, rename).",
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(theme.accent),
         )),
     ];
     if let Some(img) = &g.image {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "Image details:",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme.title),
         )));
         let body = serde_json::to_string_pretty(img).unwrap_or_else(|_| img.to_string());
         for l in body.lines() {
@@ -2358,7 +2779,7 @@ fn group_detail_text(g: &SubscriptionGroup) -> Text<'static> {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "URLs:",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme.title),
         )));
         for (i, url) in g.urls.iter().enumerate() {
             lines.push(Line::from(format!("{:>3}. {}", i + 1, url)));
@@ -2367,14 +2788,14 @@ fn group_detail_text(g: &SubscriptionGroup) -> Text<'static> {
     Text::from(lines)
 }
 
-fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'static> {
+fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize, theme: Theme) -> Text<'static> {
     match selected {
         0 => {
             let mut lines = vec![
                 Line::from(Span::styled(
                     "Group name",
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.title)
                         .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
@@ -2382,7 +2803,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                 Line::from(""),
                 Line::from(Span::styled(
                     "Press 'e' or Enter to rename this group.",
-                    Style::default().fg(Color::Cyan),
+                    Style::default().fg(theme.accent),
                 )),
             ];
             lines.push(Line::from(""));
@@ -2394,7 +2815,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
             Line::from(Span::styled(
                 "Group ID (read-only)",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme.title)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
@@ -2407,7 +2828,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                 Line::from(Span::styled(
                     "Group image (read-only)",
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.title)
                         .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
@@ -2434,7 +2855,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                     Line::from(Span::styled(
                         format!("URL #{}", url_idx + 1),
                         Style::default()
-                            .fg(Color::Yellow)
+                            .fg(theme.title)
                             .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
@@ -2442,7 +2863,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                     Line::from(""),
                     Line::from(Span::styled(
                         "Press 'e'/Enter to edit, 'x' to remove, 'a' to add another URL.",
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(theme.accent),
                     )),
                 ])
             } else {
@@ -2450,7 +2871,7 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                     Line::from(Span::styled(
                         "URLs",
                         Style::default()
-                            .fg(Color::Yellow)
+                            .fg(theme.title)
                             .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
@@ -2458,10 +2879,74 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize) -> Text<'sta
                     Line::from(""),
                     Line::from(Span::styled(
                         "Press 'a' to add a URL.",
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(theme.accent),
                     )),
                 ])
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_string(text: &Text<'_>) -> String {
+        text.lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn help_menu_documents_new_controls() {
+        let explorer = Explorer::default();
+        let help = text_string(&explorer.help_text());
+        for expected in ["GLOBAL", "config menu", "cycle color theme", "Ctrl-S"] {
+            assert!(help.contains(expected), "missing {expected} in help");
+        }
+    }
+
+    #[test]
+    fn config_menu_navigates_and_changes_theme() {
+        let mut explorer = Explorer::default();
+        assert_eq!(explorer.config_menu_item(), ConfigMenuItem::Theme);
+        explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Right, KeyModifiers::empty()));
+        assert_eq!(explorer.theme_name, ThemeName::Forest);
+        explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Down, KeyModifiers::empty()));
+        assert_eq!(explorer.config_menu_item(), ConfigMenuItem::ArchiveSettings);
+        explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
+        assert_eq!(explorer.mode, InputMode::PropertyList);
+    }
+
+    #[test]
+    fn settings_editing_uses_shared_property_editor() {
+        let mut explorer = Explorer::default();
+        explorer.open_property_editor_at(PropTarget::GlobalSettings, 0);
+        assert_eq!(explorer.mode, InputMode::PropertyList);
+        assert!(explorer.archive.settings.is_some());
+
+        explorer.start_prop_add();
+        assert_eq!(explorer.mode, InputMode::Editing);
+        if let Some(edit) = &mut explorer.edit {
+            edit.buffer = "theme".to_string();
+        }
+        explorer.try_commit();
+        assert_eq!(explorer.mode, InputMode::Editing);
+        if let Some(edit) = &mut explorer.edit {
+            edit.buffer = "true".to_string();
+        }
+        explorer.try_commit();
+
+        assert_eq!(explorer.mode, InputMode::PropertyList);
+        assert!(
+            explorer
+                .archive
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.to_property_map().contains_key("theme"))
+        );
+        assert!(explorer.dirty);
     }
 }
