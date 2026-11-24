@@ -2,13 +2,13 @@
 
 ## Verification
 - CI (`.github/workflows/ci.yml`) uses the **nightly** toolchain; there is no `rust-toolchain` file.
-- Tests: `cargo test --locked --all-features --workspace` (14 tests, all in `src/config.rs`); focused: `cargo test <test_name>`.
+- Tests: `cargo test --locked --all-features --workspace` (23 tests in `src/config.rs`, `src/theme.rs`, `src/components/explorer.rs`); focused: `cargo test <test_name>`.
 - Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
 - Baseline is not clean locally (stable 1.100): `fmt --check` reports diffs in `src/model.rs`, and clippy `-D warnings` fails on pre-existing lints (unused `human-panic` dep, unused builder methods, style lints). Check the baseline before attributing failures to your change; avoid repo-wide reformatting that creates unrelated diffs.
 
 ## Wiring
 - Single binary crate: `src/main.rs` parses CLI and loads the zip up front; `src/app.rs` runs the event/action loop; `src/tui.rs` owns the crossterm event task; `src/components.rs` defines the `Component` trait.
-- `src/components/explorer.rs` is the only component and owns all archive editing UI. It has its own `InputMode` and sends `Action::SetEditing` so `App` bypasses configured keybindings while a modal editor is open. Key handling outside `Mode::Normal` lives in Explorer, not in config.
+- `src/components/explorer.rs` is the only component and owns all archive editing UI. It has its own `InputMode` and sends `Action::SetEditing` so `App` bypasses configured keybindings while a modal editor is open. Key handling outside `Mode::Normal` lives in Explorer, not in config. `?` opens help, `c` opens the config menu, `t` cycles themes; theme changes are session-only unless `theme` is set in config.
 - `.config/config.json5` is compiled in via `include_str!` in `src/config.rs` and merged with user config; its keybindings are Normal-mode quit/suspend only.
 
 ## Paths and logging
