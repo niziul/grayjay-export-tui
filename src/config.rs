@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn test_config_theme() -> color_eyre::Result<()> {
         let c = Config::new()?;
-        assert_eq!(c.theme_name(), ThemeName::Midnight);
+        assert_eq!(c.theme_name(), ThemeName::MIDNIGHT);
         assert_eq!(
             ThemeName::parse(&c.config.theme),
             ThemeName::parse("midnight")

@@ -332,13 +332,9 @@ impl Explorer {
             {
                 self.cycle_theme();
             }
-            KeyCode::Char(c @ ('1'..='4')) if self.config_menu_item() == ConfigMenuItem::Theme => {
+            KeyCode::Char(c @ ('1'..='9')) if self.config_menu_item() == ConfigMenuItem::Theme => {
                 if let Some(index) = c.to_digit(10) {
-                    self.set_theme(
-                        ThemeName::ALL[(index as usize)
-                            .saturating_sub(1)
-                            .min(ThemeName::ALL.len() - 1)],
-                    );
+                    self.set_theme(ThemeName::at((index as usize).saturating_sub(1)));
                 }
             }
             KeyCode::Char('t') => self.cycle_theme(),
@@ -1920,7 +1916,10 @@ impl Explorer {
                     Span::styled("████", Style::default().fg(theme.border)),
                 ]),
                 Line::from(""),
-                Line::from("←/→ or 1-4 pick a theme; t cycles from any section."),
+                Line::from("←/→ or 1-9 pick a theme; t cycles from any section."),
+                Line::from(""),
+                Line::from("Omarchy themes load from ~/.config/omarchy/themes."),
+                Line::from("Set theme = \"omarchy\" to follow the desktop."),
             ]),
             ConfigMenuItem::ArchiveSettings => Text::from(vec![
                 Line::from("Settings stored inside the export zip."),
@@ -2932,7 +2931,7 @@ mod tests {
         let mut explorer = Explorer::default();
         assert_eq!(explorer.config_menu_item(), ConfigMenuItem::Theme);
         explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Right, KeyModifiers::empty()));
-        assert_eq!(explorer.theme_name, ThemeName::Forest);
+        assert_eq!(explorer.theme_name, ThemeName::FOREST);
         explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Down, KeyModifiers::empty()));
         assert_eq!(explorer.config_menu_item(), ConfigMenuItem::ArchiveSettings);
         explorer.handle_config_menu_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
