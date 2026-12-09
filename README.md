@@ -17,6 +17,17 @@ front, edits it in memory, and writes it back in place.
 - Keybindings and styles configurable through JSON, JSON5, YAML, TOML, or INI.
 - Mouse-free: every action has a key, and `?` lists them.
 
+## Screenshots
+
+![Overview](docs/screenshots/overview.png)
+
+| | |
+|:--:|:--:|
+| **Settings**<br>![Settings](docs/screenshots/settings.png) | **Subscriptions**<br>![Subscriptions](docs/screenshots/subscriptions.png) |
+| **Groups**<br>![Groups](docs/screenshots/groups.png) | **History**<br>![History](docs/screenshots/history.png) |
+| **Playlists**<br>![Playlists](docs/screenshots/playlists.png) | **Plugins**<br>![Plugins](docs/screenshots/plugins.png) |
+| **Videos**<br>![Videos](docs/screenshots/videos.png) | **Channels**<br>![Channels](docs/screenshots/channels.png) |
+
 ## Install
 
 Requires a recent Rust toolchain (edition 2024, let-chains; CI uses nightly).
