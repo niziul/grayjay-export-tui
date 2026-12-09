@@ -21,11 +21,16 @@ use crate::{
     theme::{Theme, ThemeName},
     tui::Event,
 };
-
-const BANNER: [&str; 3] = [
-    " ██████╗██████╗  █████╗ ██╗   ██╗██╗   ██╗██████╗ ██╗   ██╗",
-    "██╔════╝╚════██╗██╔══██╗╚██╗ ██╔╝╚██╗ ██╔╝╚════██╗╚██╗ ██╔╝",
-    "██║  ███╗ █████╔╝███████║ ╚████╔╝  ╚████╔╝  █████╔╝ ╚████╔╝ ",
+const BANNER: [&str; 9] = [
+    "   ▄██████▄     ▄████████    ▄████████ ▄██   ▄        ▄█    ▄████████ ▄██   ▄  ",
+    "  ███    ███   ███    ███   ███    ███ ███   ██▄     ███   ███    ███ ███   ██▄",
+    "  ███    █▀    ███    ███   ███    ███ ███▄▄▄███     ███   ███    ███ ███▄▄▄███",
+    " ▄███         ▄███▄▄▄▄██▀   ███    ███ ▀▀▀▀▀▀███     ███   ███    ███ ▀▀▀▀▀▀███",
+    "▀▀███ ████▄  ▀▀███▀▀▀▀▀   ▀███████████ ▄██   ███     ███ ▀███████████ ▄██   ███",
+    "  ███    ███ ▀███████████   ███    ███ ███   ███     ███   ███    ███ ███   ███",
+    "  ███    ███   ███    ███   ███    ███ ███   ███     ███   ███    ███ ███   ███",
+    "  ████████▀    ███    ███   ███    █▀   ▀█████▀  █▄ ▄███   ███    █▀   ▀█████▀ ",
+    "               ███    ███                        ▀▀▀▀▀▀                        ",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -775,8 +780,8 @@ impl Explorer {
         let Some(g) = self.archive.subscription_groups.get(ge.group_index) else {
             return 0;
         };
-        // 0: name, 1: id (readonly), 2: image (readonly), 3+: urls
-        3 + g.urls.len()
+        // 0: name, 1: id (readonly), 2: image (readonly), 3: url count (readonly), 4+: urls
+        4 + g.urls.len()
     }
 
     fn group_move_down(&mut self) {
@@ -840,8 +845,9 @@ impl Explorer {
             }),
             1 => self.set_status("Group ID is read-only."),
             2 => self.set_status("Group image is read-only (preserved)."),
+            3 => self.set_status("URLs count is read-only."),
             idx => {
-                let url_idx = idx.saturating_sub(3);
+                let url_idx = idx.saturating_sub(4);
                 if let Some(url) = g.urls.get(url_idx).cloned() {
                     self.begin_edit(EditState {
                         kind: EditKind::GroupUrl,
@@ -863,8 +869,8 @@ impl Explorer {
         let Some(ge) = &self.group_editor else {
             return;
         };
-        if ge.selected >= 3 {
-            let url_idx = ge.selected.saturating_sub(3);
+        if ge.selected >= 4 {
+            let url_idx = ge.selected.saturating_sub(4);
             if let Some(g) = self.archive.subscription_groups.get(ge.group_index)
                 && url_idx < g.urls.len()
             {
@@ -883,16 +889,16 @@ impl Explorer {
 
     fn apply_delete_group_url(&mut self) {
         if let Some(ge) = &mut self.group_editor
-            && ge.selected >= 3
+            && ge.selected >= 4
         {
-            let url_idx = ge.selected.saturating_sub(3);
+            let url_idx = ge.selected.saturating_sub(4);
             if let Some(g) = self.archive.subscription_groups.get_mut(ge.group_index)
                 && url_idx < g.urls.len()
             {
                 g.urls.remove(url_idx);
                 g.last_change = now_unix();
                 self.dirty = true;
-                let len = 3 + g.urls.len();
+                let len = 4 + g.urls.len();
                 if ge.selected >= len && len > 0 {
                     ge.selected = len - 1;
                 }
@@ -910,14 +916,14 @@ impl Explorer {
                 self.set_mode(InputMode::Normal);
                 self.set_status("Closed group editor.");
             }
-            KeyCode::Down => self.group_move_down(),
-            KeyCode::Up => self.group_move_up(),
-            KeyCode::Char('j') => {
+            KeyCode::Char('j') => self.group_move_down(),
+            KeyCode::Char('k') => self.group_move_up(),
+            KeyCode::Down => {
                 if let Some(ge) = &mut self.group_editor {
                     ge.detail_scroll = ge.detail_scroll.saturating_add(1);
                 }
             }
-            KeyCode::Char('k') => {
+            KeyCode::Up => {
                 if let Some(ge) = &mut self.group_editor {
                     ge.detail_scroll = ge.detail_scroll.saturating_sub(1);
                 }
@@ -1269,7 +1275,7 @@ impl Explorer {
                 if edit.is_new {
                     g.urls.push(url);
                     if let Some(ge) = &mut self.group_editor {
-                        ge.selected = 3 + g.urls.len().saturating_sub(1);
+                        ge.selected = 4 + g.urls.len().saturating_sub(1);
                     }
                     g.last_change = now_unix();
                     Ok("URL added to group.".into())
@@ -1826,12 +1832,13 @@ impl Explorer {
                 width: area.width,
                 height: 1,
             };
+
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     line,
-                    Style::default().fg(colors[i]).add_modifier(Modifier::BOLD),
+                    Style::default().fg(colors[2]).add_modifier(Modifier::BOLD),
                 ))),
-                rect,
+                centered_rect(50, 10, rect),
             );
         }
     }
@@ -1849,7 +1856,7 @@ impl Explorer {
         let row = |keys: &str, description: &str| {
             Line::from(vec![
                 Span::styled(
-                    format!("{keys:<14}"),
+                    format!("{keys:<18}"),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -1860,8 +1867,8 @@ impl Explorer {
 
         let lines = vec![
             heading("GLOBAL"),
-            row("←/→, Tab", "switch section"),
-            row("↑/↓, j/k", "move selection / scroll detail"),
+            row("h/l, ←/→, Tab", "switch section"),
+            row("j/k, ↑/↓", "move selection / scroll detail"),
             row("a / e / x", "add / edit / delete item"),
             row("s / r", "save zip / reload from disk"),
             row("c", "config menu (theme and property editors)"),
@@ -1945,7 +1952,7 @@ impl Explorer {
 
     fn draw_help(&self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
-        let popup = centered_rect(78, 85, area);
+        let popup = centered_rect(80, 70, area);
         frame.render_widget(Clear, popup);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1963,7 +1970,7 @@ impl Explorer {
 
     fn draw_config_menu(&self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
-        let popup = centered_rect(76, 70, area);
+        let popup = centered_rect(80, 70, area);
         frame.render_widget(Clear, popup);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2068,7 +2075,7 @@ impl Explorer {
 
     fn draw_confirm(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme();
-        let popup = centered_rect(50, 20, area);
+        let popup = centered_rect(80, 20, area);
         f.render_widget(Clear, popup);
         let msg = match self.pending_delete {
             Some(DeleteTarget::Property) => "Delete selected property?\n\n[y] Yes    [n/Esc] No",
@@ -2094,7 +2101,7 @@ impl Explorer {
         let Some(pstate) = &self.prop_editor else {
             return;
         };
-        let popup_area = centered_rect(90, 80, area);
+        let popup_area = centered_rect(80, 70, area);
         frame.render_widget(Clear, popup_area);
 
         let title = match &pstate.target {
@@ -2218,7 +2225,7 @@ impl Explorer {
         let Some(g) = self.archive.subscription_groups.get(ge.group_index) else {
             return;
         };
-        let popup_area = centered_rect(92, 85, area);
+        let popup_area = centered_rect(80, 70, area);
         frame.render_widget(Clear, popup_area);
 
         let title = format!(" Group: {} ", truncate(&g.name, 50));
@@ -2374,11 +2381,11 @@ impl Component for Explorer {
                 self.set_status("Config: ↑/↓ select, ←/→ theme, Enter open, Esc close.");
             }
             KeyCode::Char('t') => self.cycle_theme(),
-            KeyCode::Right | KeyCode::Tab => {
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
                 self.tab_index = (self.tab_index + 1) % Tab::ALL.len();
                 self.reset_list();
             }
-            KeyCode::Left | KeyCode::BackTab => {
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => {
                 if self.tab_index == 0 {
                     self.tab_index = Tab::ALL.len() - 1;
                 } else {
@@ -2386,10 +2393,10 @@ impl Component for Explorer {
                 }
                 self.reset_list();
             }
-            KeyCode::Down => self.move_down(),
-            KeyCode::Up => self.move_up(),
-            KeyCode::Char('j') => self.detail_scroll = self.detail_scroll.saturating_add(1),
-            KeyCode::Char('k') => self.detail_scroll = self.detail_scroll.saturating_sub(1),
+            KeyCode::Char('j') => self.move_down(),
+            KeyCode::Char('k') => self.move_up(),
+            KeyCode::Down => self.detail_scroll = self.detail_scroll.saturating_add(1),
+            KeyCode::Up => self.detail_scroll = self.detail_scroll.saturating_sub(1),
             KeyCode::PageDown => {
                 for _ in 0..10 {
                     self.move_down();
@@ -2400,13 +2407,13 @@ impl Component for Explorer {
                     self.move_up();
                 }
             }
-            KeyCode::Home => {
+            KeyCode::Char('g') | KeyCode::Home => {
                 if self.list_len() > 0 {
                     self.list_state.select(Some(0));
                     self.detail_scroll = 0;
                 }
             }
-            KeyCode::End => {
+            KeyCode::Char('G') | KeyCode::End => {
                 let len = self.list_len();
                 if len > 0 {
                     self.list_state.select(Some(len - 1));
@@ -2459,13 +2466,13 @@ impl Component for Explorer {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3),
-                Constraint::Length(3),
+                Constraint::Length(9),
                 Constraint::Min(0),
                 Constraint::Length(2),
             ])
             .split(area);
 
-        self.draw_banner(frame, chunks[0], theme);
+        self.draw_banner(frame, chunks[1], theme);
 
         let titles: Vec<Line> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
         let dirty_mark = if self.dirty { " *" } else { "" };
@@ -2488,7 +2495,7 @@ impl Component for Explorer {
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             );
-        frame.render_widget(tabs, chunks[1]);
+        frame.render_widget(tabs, chunks[0]);
 
         if self.current_tab() == Tab::Overview {
             let p = Paragraph::new(self.overview_text())
@@ -2843,8 +2850,23 @@ fn group_editor_detail_text(g: &SubscriptionGroup, selected: usize, theme: Theme
             }
             Text::from(lines)
         }
+        3 => Text::from(vec![
+            Line::from(Span::styled(
+                "URLs",
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(format!("This group has {} URLs.", g.urls.len())),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Press 'a' to add a URL.",
+                Style::default().fg(theme.accent),
+            )),
+        ]),
         idx => {
-            let url_idx = idx.saturating_sub(3);
+            let url_idx = idx.saturating_sub(4);
             if let Some(url) = g.urls.get(url_idx) {
                 Text::from(vec![
                     Line::from(Span::styled(
