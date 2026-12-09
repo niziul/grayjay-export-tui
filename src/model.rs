@@ -230,7 +230,8 @@ pub struct CachedChannel {
 impl ExportArchive {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
-        let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+        let file =
+            File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         let mut zip = zip::ZipArchive::new(file).context("failed to read zip archive")?;
 
         let mut archive = ExportArchive::default();
@@ -392,4 +393,3 @@ pub fn format_plugin_setting_value(v: &Option<String>) -> String {
         Some(s) => s.clone(),
     }
 }
-
