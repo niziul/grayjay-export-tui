@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+
+- Panic reports now come from color-eyre alone; the release-only human-panic
+  dump file was removed.
+
+## [0.1.0] - 2026-12-09
+
+### Added
+
+- Tabbed browser for Grayjay export archives: overview, settings, subscriptions,
+  groups, history, playlists, plugins, videos, and channels.
+- Add, edit, and delete support for every collection, including group URLs and
+  shared property editors for archive and plugin settings.
+- Four built-in themes plus Omarchy palettes, switchable live.
+- Configurable keybindings and styles through JSON, JSON5, YAML, TOML, or INI.
