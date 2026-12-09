@@ -15,8 +15,30 @@ mod model;
 mod theme;
 mod tui;
 
+/// Short name shown by tools that read the kernel task comm field.
+///
+/// Linux caps that field at 15 bytes, so the 18-character binary name would
+/// otherwise show up as `grayjay-export-`.
+const PROCESS_NAME: &str = "grayjay-tui";
+
+/// Set the name reported by `ps`/top/`/proc/<pid>/comm`.
+fn set_process_name(name: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `prctl(PR_SET_NAME, ...)` only reads the NUL-terminated string.
+        if let Ok(name) = std::ffi::CString::new(name) {
+            unsafe {
+                libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = name;
+}
+
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
+    set_process_name(PROCESS_NAME);
     crate::errors::init()?;
     crate::logging::init()?;
 

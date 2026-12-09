@@ -15,6 +15,7 @@
 ## Paths and logging
 - Env vars keep the underscored prefix from `CARGO_CRATE_NAME`: `GRAYJAY_EXPORT_TUI_CONFIG`, `GRAYJAY_EXPORT_TUI_DATA`, `GRAYJAY_EXPORT_TUI_LOG_LEVEL`; `.envrc` exports the same names.
 - Fallbacks are `./.config` and `./.data`; logs go to `grayjay-export-tui.log` in the data dir. `RUST_LOG` takes precedence over the app log-level var.
+- `main()` calls `prctl(PR_SET_NAME)` on Linux so `ps`/top and bars show `grayjay-tui`; the kernel caps comm at 15 bytes, so the full binary name would appear truncated.
 
 ## Archive I/O
 - `src/model.rs` `ExportArchive::load/save` map fixed zip entry names; unmodeled entries are preserved via `extra_entries`. `history` and `stores/subscription_groups` are JSON string arrays holding serialized JSON, parsed a second time.
