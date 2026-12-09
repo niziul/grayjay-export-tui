@@ -393,3 +393,275 @@ pub fn format_plugin_setting_value(v: &Option<String>) -> String {
         Some(s) => s.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Scratch directory cleaned up when the test ends.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("grayjay-export-tui-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_fixture(path: &Path, entries: &[(&str, Vec<u8>)]) {
+        let file = File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn read_entry(path: &Path, name: &str) -> Vec<u8> {
+        let file = File::open(path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut entry = zip.by_name(name).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// One archive containing every modeled entry, an unknown store and a
+    /// non-UTF-8 blob.
+    fn fixture_entries() -> Vec<(&'static str, Vec<u8>)> {
+        let group = serde_json::json!({
+            "id": "group-1",
+            "name": "Favourites",
+            "urls": ["https://youtube.com/@a"],
+            "lastChange": 1_700_000_100_i64,
+            "creationTime": 1_700_000_000_i64,
+        });
+        let history =
+            serde_json::json!(["https://youtube.com/watch?v=one|||1700000000|||42|||First video"]);
+        let settings = serde_json::json!({
+            "didFirstStart": true,
+            "advancedSettings": false,
+            "tabs": [{"id": 1, "enabled": true}],
+            "theme": "midnight",
+        });
+        let watch_later = serde_json::json!([{
+            "name": "Later one",
+            "url": "https://youtube.com/watch?v=later",
+            "datetime": 1_700_000_200_i64,
+        }]);
+        let plugin_settings = serde_json::json!({
+            "plugin-a": {"apiKey": "secret", "region": null}
+        });
+        let cache_videos = serde_json::json!([{
+            "name": "Cached video",
+            "url": "https://youtube.com/watch?v=cached",
+            "datetime": 1_700_000_300_i64,
+            "thumbnails": {"sources": [{"url": "https://img.example/1.jpg", "quality": 1}]},
+        }]);
+        let cache_channels = serde_json::json!([{
+            "name": "Cached channel",
+            "url": "https://youtube.com/@cached",
+            "links": [],
+            "urlAlternatives": ["https://youtube.com/c/cached"],
+        }]);
+
+        vec![
+            ("exportInfo", br#"{"version":"1"}"#.to_vec()),
+            ("settings", serde_json::to_vec(&settings).unwrap()),
+            (
+                "stores/Subscriptions",
+                br#"["https://youtube.com/@a"]"#.to_vec(),
+            ),
+            ("stores/Playlists", br#"["PlaylistReconString"]"#.to_vec()),
+            (
+                "stores/Watch_later",
+                serde_json::to_vec(&watch_later).unwrap(),
+            ),
+            (
+                "stores/subscription_groups",
+                serde_json::to_vec(&vec![serde_json::to_string(&group).unwrap()]).unwrap(),
+            ),
+            ("stores/history", serde_json::to_vec(&history).unwrap()),
+            (
+                "plugins",
+                br#"{"plugin-a":"https://plugins.example/a.js"}"#.to_vec(),
+            ),
+            (
+                "plugin_settings",
+                serde_json::to_vec(&plugin_settings).unwrap(),
+            ),
+            ("cache_videos", serde_json::to_vec(&cache_videos).unwrap()),
+            (
+                "cache_channels",
+                serde_json::to_vec(&cache_channels).unwrap(),
+            ),
+            (
+                "stores/FutureStore",
+                br#"["https://future.example"]"#.to_vec(),
+            ),
+            ("binary/blob", vec![0xff, 0x00, 0xfe, 0x80]),
+        ]
+    }
+
+    fn loaded_fixture(dir: &ScratchDir) -> (PathBuf, ExportArchive) {
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let archive = ExportArchive::load(&path).unwrap();
+        (path, archive)
+    }
+
+    #[test]
+    fn loads_every_modeled_collection() {
+        let dir = ScratchDir::new("loads-every-modeled-collection");
+        let (_, archive) = loaded_fixture(&dir);
+
+        assert_eq!(archive.export_info.unwrap().version, "1");
+        assert_eq!(archive.subscriptions, vec!["https://youtube.com/@a"]);
+        assert_eq!(archive.playlists, vec!["PlaylistReconString"]);
+        assert_eq!(archive.watch_later.len(), 1);
+        assert_eq!(archive.watch_later[0]["name"], "Later one");
+        assert_eq!(archive.subscription_groups.len(), 1);
+        assert_eq!(archive.subscription_groups[0].name, "Favourites");
+        assert_eq!(archive.history.len(), 1);
+        assert_eq!(archive.history[0].title, "First video");
+        assert_eq!(archive.plugins.len(), 1);
+        assert_eq!(
+            archive.plugin_settings["plugin-a"]["apiKey"].as_deref(),
+            Some("secret")
+        );
+        assert_eq!(archive.plugin_settings["plugin-a"]["region"], None);
+        assert_eq!(archive.cache_videos.len(), 1);
+        assert_eq!(
+            archive.cache_videos[0].name.as_deref(),
+            Some("Cached video")
+        );
+        assert_eq!(archive.cache_channels.len(), 1);
+        assert_eq!(
+            archive.cache_channels[0].name.as_deref(),
+            Some("Cached channel")
+        );
+    }
+
+    #[test]
+    fn save_round_trips_every_modeled_collection() {
+        let dir = ScratchDir::new("save-round-trips");
+        let (path, archive) = loaded_fixture(&dir);
+        let settings_before = archive.settings.as_ref().unwrap().to_property_map();
+
+        archive.save(&path).unwrap();
+        let reloaded = ExportArchive::load(&path).unwrap();
+
+        assert_eq!(reloaded.export_info.unwrap().version, "1");
+        assert_eq!(
+            reloaded.settings.as_ref().unwrap().to_property_map(),
+            settings_before
+        );
+        assert_eq!(reloaded.subscriptions, archive.subscriptions);
+        assert_eq!(reloaded.playlists, archive.playlists);
+        assert_eq!(reloaded.watch_later, archive.watch_later);
+        assert_eq!(reloaded.subscription_groups[0].id, "group-1");
+        assert_eq!(
+            reloaded.subscription_groups[0].urls,
+            vec!["https://youtube.com/@a"]
+        );
+        assert_eq!(reloaded.history[0].url, "https://youtube.com/watch?v=one");
+        assert_eq!(reloaded.history[0].position, 42);
+        assert_eq!(reloaded.plugins, archive.plugins);
+        assert_eq!(reloaded.plugin_settings, archive.plugin_settings);
+        assert_eq!(reloaded.cache_videos[0].url, archive.cache_videos[0].url);
+        assert_eq!(
+            reloaded.cache_videos[0].thumbnails.sources.len(),
+            1,
+            "thumbnail cache survives the round trip"
+        );
+        assert_eq!(
+            reloaded.cache_channels[0].url_alternatives,
+            vec!["https://youtube.com/c/cached"]
+        );
+    }
+
+    #[test]
+    fn save_preserves_unknown_entries_byte_for_byte() {
+        let dir = ScratchDir::new("save-preserves-unknown");
+        let (path, archive) = loaded_fixture(&dir);
+        assert_eq!(
+            archive.extra_entries["stores/FutureStore"],
+            br#"["https://future.example"]"#
+        );
+
+        archive.save(&path).unwrap();
+
+        assert_eq!(
+            read_entry(&path, "stores/FutureStore"),
+            br#"["https://future.example"]"#
+        );
+        assert_eq!(
+            read_entry(&path, "binary/blob"),
+            vec![0xff, 0x00, 0xfe, 0x80],
+            "non-UTF-8 entries are stored and written back unchanged"
+        );
+    }
+
+    #[test]
+    fn save_writes_the_grayjay_entry_names() {
+        let dir = ScratchDir::new("save-writes-entry-names");
+        let (path, archive) = loaded_fixture(&dir);
+
+        archive.save(&path).unwrap();
+
+        let file = File::open(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        for name in [
+            "exportInfo",
+            "settings",
+            "stores/Subscriptions",
+            "stores/Playlists",
+            "stores/Watch_later",
+            "stores/subscription_groups",
+            "stores/history",
+            "plugins",
+            "plugin_settings",
+            "cache_videos",
+            "cache_channels",
+        ] {
+            assert!(zip.by_name(name).is_ok(), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn history_recon_string_round_trips() {
+        let entry = HistoryEntry {
+            url: "https://youtube.com/watch?v=one".to_string(),
+            datetime: 1_700_000_000,
+            position: 42,
+            title: "First video".to_string(),
+        };
+
+        assert_eq!(HistoryEntry::parse(&entry.to_raw()), Some(entry));
+    }
+
+    #[test]
+    fn history_parse_rejects_incomplete_rows() {
+        assert_eq!(HistoryEntry::parse("https://example"), None);
+        assert_eq!(
+            HistoryEntry::parse("https://example|||not-a-date|||1|||x"),
+            None
+        );
+    }
+}
