@@ -1819,22 +1819,33 @@ impl Explorer {
     }
 
     fn draw_banner(&self, frame: &mut Frame, area: Rect, theme: Theme) {
+        // Kept for the theme palette's `banner`/`accent_alt` fields; the art
+        // itself is drawn in the title colour.
         let colors = [theme.banner, theme.accent_alt, theme.title];
-        for (i, raw) in BANNER.iter().enumerate().take(area.height as usize) {
-            let line = truncate(raw, area.width as usize);
+        let banner_width = BANNER
+            .iter()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0) as u16;
+        let width = banner_width.min(area.width);
+        let height = (BANNER.len() as u16).min(area.height);
+        let x = area.x + area.width.saturating_sub(width) / 2;
+        let y = area.y + area.height.saturating_sub(height) / 2;
+
+        for (i, raw) in BANNER.iter().take(height as usize).enumerate() {
             let rect = Rect {
-                x: area.x,
-                y: area.y + i as u16,
-                width: area.width,
+                x,
+                y: y + i as u16,
+                width,
                 height: 1,
             };
 
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
-                    line,
+                    truncate(raw, width as usize),
                     Style::default().fg(colors[2]).add_modifier(Modifier::BOLD),
                 ))),
-                centered_rect(50, 10, rect),
+                rect,
             );
         }
     }
