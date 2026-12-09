@@ -4,7 +4,7 @@
 - CI (`.github/workflows/ci.yml`) uses the **nightly** toolchain; there is no `rust-toolchain` file.
 - Tests: `cargo test --locked --all-features --workspace` (26 tests in `src/config.rs`, `src/theme.rs`, `src/components/explorer.rs`); focused: `cargo test <test_name>`.
 - Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
-- Baseline is not clean locally (stable 1.100): `fmt --check` reports diffs in `src/model.rs`, and clippy `-D warnings` fails on pre-existing lints (unused `human-panic` dep, unused builder methods, style lints). Check the baseline before attributing failures to your change; avoid repo-wide reformatting that creates unrelated diffs.
+- Baseline is clean: `fmt --check`, `clippy -D warnings`, tests and docs all pass on nightly. Run the four commands above before committing.
 
 ## Wiring
 - Single binary crate: `src/main.rs` parses CLI and loads the zip up front; `src/app.rs` runs the event/action loop; `src/tui.rs` owns the crossterm event task; `src/components.rs` defines the `Component` trait.
