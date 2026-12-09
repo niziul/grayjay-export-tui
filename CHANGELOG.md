@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Saves are atomic and keep the previous archive as `<name>.bak`.
+
 ### Changed
 
 - Panic reports now come from color-eyre alone; the release-only human-panic

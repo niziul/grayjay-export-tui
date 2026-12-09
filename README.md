@@ -57,8 +57,10 @@ when a setting seems to be ignored.
 
 ### Saving
 
-`s` writes the archive back to the path it was opened from, replacing the file
-in place (no backup is made). `r` reloads from disk and discards unsaved edits.
+`s` writes the archive back to the path it was opened from. The write is atomic:
+the new archive is staged in a `.tmp` file and swapped in, and the previous
+archive is kept next to it as `.bak`. A failed write leaves the original file
+untouched. `r` reloads from disk and discards unsaved edits.
 
 ## Keybindings
 

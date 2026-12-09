@@ -35,7 +35,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
-| 3 | `fix/atomic-save` | Temp file + rename, `.bak` rotation, restore on error | [ ] |
+| 3 | `fix/atomic-save` | Temp file + rename, `.bak` rotation, restore on error | [x] |
 | 4 | `fix/preserve-unparsed` | Never drop entries/history rows that fail to parse; warn and block save | [ ] |
 | 5 | `fix/unsaved-guard` | Confirm before quit and before reload when `dirty` | [ ] |
 
@@ -112,7 +112,8 @@ docs: document save and backup behavior
 ```
 
 - `save()` writes `path.tmp`, `sync_all`, rotates `path` → `path.bak`, renames.
-- Simulated failure (read-only directory) leaves the original intact.
+- A blocked staging path (a directory at `path.tmp`) leaves the original
+  untouched and creates no backup.
 
 ### 4 · `fix/preserve-unparsed`
 
