@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExportArchive {
@@ -290,8 +290,41 @@ impl ExportArchive {
         Ok(archive)
     }
 
+    /// Write the archive next to `path`, then swap it in.
+    ///
+    /// The new archive is staged in `<path>.tmp` and the previous archive is
+    /// copied to `<path>.bak` before the swap, so a crash or a failed write
+    /// never leaves a truncated export behind.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         let path = path.as_ref();
+        let temp = sibling_path(path, ".tmp");
+        let backup = sibling_path(path, ".bak");
+        let backup_temp = sibling_path(&backup, ".tmp");
+
+        let result = self
+            .write_zip(&temp)
+            .and_then(|()| {
+                if path.exists() {
+                    copy_file(path, &backup_temp)?;
+                    std::fs::rename(&backup_temp, &backup).with_context(|| {
+                        format!("failed to replace the backup at {}", backup.display())
+                    })?;
+                }
+                Ok(())
+            })
+            .and_then(|()| {
+                std::fs::rename(&temp, path)
+                    .with_context(|| format!("failed to move {} into place", temp.display()))
+            });
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(&backup_temp);
+        }
+        result
+    }
+
+    fn write_zip(&self, path: &Path) -> Result<()> {
         let file =
             File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
         let mut zip = zip::ZipWriter::new(file);
@@ -346,7 +379,9 @@ impl ExportArchive {
         zip.start_file("cache_channels", options)?;
         zip.write_all(serde_json::to_string(&self.cache_channels)?.as_bytes())?;
 
-        zip.finish()?;
+        let file = zip.finish()?;
+        file.sync_all()
+            .with_context(|| format!("failed to flush {}", path.display()))?;
         Ok(())
     }
 
@@ -356,6 +391,23 @@ impl ExportArchive {
         }
         self.settings.as_mut().unwrap()
     }
+}
+
+/// Sibling path with a suffix appended, e.g. `archive.zip` -> `archive.zip.tmp`.
+fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Copy `from` to `to` and flush the copy before it is used as a backup.
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to)
+        .with_context(|| format!("failed to copy {} to {}", from.display(), to.display()))?;
+    File::open(to)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("failed to flush {}", to.display()))?;
+    Ok(())
 }
 
 /// Parse a user-entered value for settings properties.
@@ -642,6 +694,73 @@ mod tests {
         ] {
             assert!(zip.by_name(name).is_ok(), "missing {name}");
         }
+    }
+
+    #[test]
+    fn save_keeps_the_previous_archive_as_backup() {
+        let dir = ScratchDir::new("save-keeps-backup");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let mut archive = ExportArchive::load(&path).unwrap();
+
+        archive
+            .subscriptions
+            .push("https://youtube.com/@second".to_string());
+        archive.save(&path).unwrap();
+
+        assert_eq!(ExportArchive::load(&path).unwrap().subscriptions.len(), 2);
+        let backup = ExportArchive::load(dir.file("export.zip.bak")).unwrap();
+        assert_eq!(backup.subscriptions, vec!["https://youtube.com/@a"]);
+        assert!(!dir.file("export.zip.tmp").exists());
+        assert!(!dir.file("export.zip.bak.tmp").exists());
+
+        // A second save rotates the backup instead of failing on it.
+        archive
+            .subscriptions
+            .push("https://youtube.com/@third".to_string());
+        archive.save(&path).unwrap();
+
+        assert_eq!(ExportArchive::load(&path).unwrap().subscriptions.len(), 3);
+        assert_eq!(
+            ExportArchive::load(dir.file("export.zip.bak"))
+                .unwrap()
+                .subscriptions
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_original_untouched() {
+        let dir = ScratchDir::new("failed-save-leaves-original");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let original = std::fs::read(&path).unwrap();
+        let archive = ExportArchive::load(&path).unwrap();
+
+        // A directory at the staging path makes the write fail before the
+        // destination is touched.
+        std::fs::create_dir(dir.file("export.zip.tmp")).unwrap();
+
+        let error = archive.save(&path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("export.zip.tmp"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!dir.file("export.zip.bak").exists());
+    }
+
+    #[test]
+    fn saving_a_new_path_does_not_create_a_backup() {
+        let dir = ScratchDir::new("save-new-path");
+        let path = dir.file("fresh.zip");
+
+        ExportArchive::default().save(&path).unwrap();
+
+        assert!(path.exists());
+        assert!(!dir.file("fresh.zip.bak").exists());
+        assert!(ExportArchive::load(&path).is_ok());
     }
 
     #[test]
