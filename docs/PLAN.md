@@ -28,8 +28,8 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
 | 0 | `docs/plan` | This document | [x] |
-| 1 | `chore/green-ci` | CI trigger branch, rustfmt, clippy, drop `human-panic` | [ ] |
-| 2 | `test/archive-fixtures` | Synthetic archive fixture, round-trip + unknown-entry tests | [ ] |
+| 1 | `chore/green-ci` | CI trigger branch, rustfmt, clippy, drop `human-panic` | [x] |
+| 2 | `test/archive-fixtures` | Synthetic archive fixture, round-trip + unknown-entry tests | [x] |
 
 ### Safety → v0.1.1
 
