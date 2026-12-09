@@ -77,11 +77,13 @@ impl Tui {
         self
     }
 
+    #[expect(dead_code, reason = "wired up by the mouse/paste feature")]
     pub fn mouse(mut self, mouse: bool) -> Self {
         self.mouse = mouse;
         self
     }
 
+    #[expect(dead_code, reason = "wired up by the mouse/paste feature")]
     pub fn paste(mut self, paste: bool) -> Self {
         self.paste = paste;
         self
@@ -201,6 +203,7 @@ impl Tui {
         Ok(())
     }
 
+    #[expect(dead_code, reason = "resume is handled by App::run")]
     pub fn resume(&mut self) -> color_eyre::Result<()> {
         self.enter()?;
         Ok(())
