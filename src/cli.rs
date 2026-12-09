@@ -5,7 +5,12 @@ use clap::Parser;
 use crate::config::{get_config_dir, get_data_dir};
 
 #[derive(Parser, Debug, Clone)]
-#[command(author, version = version(), about = "View, add, and edit Grayjay export archives")]
+#[command(
+    name = "grayjay-export-tui",
+    author,
+    version = version(),
+    about = "View, add, and edit Grayjay export archives"
+)]
 pub struct Cli {
     /// Path to the export zip file
     #[arg(value_name = "PATH", default_value = "export_2026-11-20_1531.zip")]

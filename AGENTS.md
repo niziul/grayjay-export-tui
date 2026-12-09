@@ -13,12 +13,9 @@
 - `.config/config.json5` is compiled in via `include_str!` in `src/config.rs` and merged with user config; its keybindings are Normal-mode quit/suspend only.
 
 ## Paths and logging
-- Env vars are derived from the crate name: `GRAYJAY_EXPORT_TUI_CONFIG`, `GRAYJAY_EXPORT_TUI_DATA`, `GRAYJAY_EXPORT_TUI_LOG_LEVEL`. `.envrc` exports stale `COMPONENT_GENERATED_*` names and has no effect on the running app.
-- Fallbacks are `./.config` and `./.data`; logs go to `grayjay_export_tui.log` in the data dir. `RUST_LOG` takes precedence over the app log-level var.
+- Env vars keep the underscored prefix from `CARGO_CRATE_NAME`: `GRAYJAY_EXPORT_TUI_CONFIG`, `GRAYJAY_EXPORT_TUI_DATA`, `GRAYJAY_EXPORT_TUI_LOG_LEVEL`; `.envrc` exports the same names.
+- Fallbacks are `./.config` and `./.data`; logs go to `grayjay-export-tui.log` in the data dir. `RUST_LOG` takes precedence over the app log-level var.
 
 ## Archive I/O
 - `src/model.rs` `ExportArchive::load/save` map fixed zip entry names; unmodeled entries are preserved via `extra_entries`. `history` and `stores/subscription_groups` are JSON string arrays holding serialized JSON, parsed a second time.
 - Explorer's `s` saves to the CLI path, replacing the input zip in place (no backup or atomic write). `r` reloads from disk and discards unsaved edits.
-
-## Template leftovers
-- `README.md` and `.github/workflows/cd.yml` are component-template stubs; `cd.yml` packages `component-generated` while the crate's binary is `grayjay_export_tui`. Do not use them as release guidance without reconciling.

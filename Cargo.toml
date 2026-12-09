@@ -1,5 +1,5 @@
 [package]
-name = "grayjay_export_tui"
+name = "grayjay-export-tui"
 version = "0.1.0"
 edition = "2024"
 description = "TUI to view, add, and edit Grayjay export archives"

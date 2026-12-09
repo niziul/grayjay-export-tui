@@ -1,5 +1,175 @@
-# component-generated
+# Grayjay Export TUI
 
-[![CI](https://github.com//component-generated/workflows/CI/badge.svg)](https://github.com//component-generated/actions)
+A terminal UI for viewing and editing [Grayjay](https://grayjay.app) export
+archives: subscriptions, subscription groups, history, playlists, plugins,
+videos, channels, and plugin/archive settings.
 
-An example generated using the component template
+Written in Rust with [ratatui](https://ratatui.rs), it loads the export zip up
+front, edits it in memory, and writes it back in place.
+
+## Features
+
+- Browse every collection in the export from a tabbed interface.
+- Add, edit, and delete subscriptions, playlists, history entries, plugins,
+  videos, channels, and subscription groups (including their URLs).
+- Edit archive settings and per-plugin settings in a shared property editor.
+- Four built-in themes plus Omarchy palettes, with live switching.
+- Keybindings and styles configurable through JSON, JSON5, YAML, TOML, or INI.
+- Mouse-free: every action has a key, and `?` lists them.
+
+## Install
+
+Requires a recent Rust toolchain (edition 2024, let-chains; CI uses nightly).
+
+```sh
+cargo build --release
+```
+
+The binary is `target/release/grayjay-export-tui`.
+
+## Usage
+
+```sh
+grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
+```
+
+| Argument | Description |
+| --- | --- |
+| `PATH` | Path to the export zip. Defaults to `export_2026-11-20_1531.zip`. |
+| `-t`, `--tick-rate <FLOAT>` | Event tick rate in ticks per second. Default `4.0`. |
+| `-F`, `--frame-rate <FLOAT>` | Render frame rate in frames per second. Default `30.0`. |
+| `-h`, `--help` | Print help. |
+| `-V`, `--version` | Print version, author, and config/data paths. |
+
+`-V` also prints where configuration and data are read from, which is handy
+when a setting seems to be ignored.
+
+### Saving
+
+`s` writes the archive back to the path it was opened from, replacing the file
+in place (no backup is made). `r` reloads from disk and discards unsaved edits.
+
+## Keybindings
+
+Normal mode:
+
+| Key | Action |
+| --- | --- |
+| `h` / `l`, `←` / `→`, `Tab` / `Shift-Tab` | Switch section |
+| `j` / `k` | Move selection |
+| `↑` / `↓` | Scroll the detail pane |
+| `PgUp` / `PgDn` | Move selection by 10 |
+| `g` / `G`, `Home` / `End` | Jump to first / last item |
+| `a` / `e` / `x` (`Delete`) | Add / edit / delete the selected item |
+| `Enter` | Edit the selected item; on Groups, open the group editor |
+| `s` / `r` | Save the zip / reload from disk |
+| `c` | Config menu (theme, settings editors, paths) |
+| `t` | Cycle color theme |
+| `p` | Edit the selected plugin's settings (Plugins tab) |
+| `?` / `F1` | Help |
+| `q` / `Ctrl-C` | Quit |
+| `Ctrl-Z` | Suspend |
+
+Sections: Overview, Settings, Subscriptions, Groups, History, Playlists,
+Plugins, Videos, Channels.
+
+Modals handle their own keys, so configured keybindings only apply in Normal
+mode:
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Confirm / next field / save single-line edits |
+| `Ctrl-S` | Save multiline and JSON editors |
+| `Esc` | Cancel an edit or close an overlay |
+| `y` / `n` | Confirm or cancel a delete |
+
+## Themes
+
+The theme list is assembled when the UI first starts:
+
+1. Four built-ins: `midnight`, `forest`, `ember`, `mono`.
+2. Compiled-in snapshots of known Omarchy palettes, so they work even without
+   the theme files present.
+3. Every theme found at
+   `~/.config/omarchy/themes/<name>/colors.toml` (or `$XDG_CONFIG_HOME`).
+4. The active Omarchy palette from
+   `~/.local/state/omarchy/current/theme` (or `$XDG_STATE_HOME`), which
+   overrides a snapshot of the same name.
+
+Set `theme` in the config file to any of:
+
+- a built-in name or alias: `midnight`, `forest`/`green`, `ember`/`sunset`,
+  `mono`/`gray`/`grey`/`grayscale`;
+- an installed Omarchy theme name, e.g. `lawson-night` or `snow_black`
+  (`-`, `_`, spaces, and case are ignored);
+- `omarchy`, `auto`, or `active` to follow the desktop theme.
+
+```json5
+{
+  "theme": "omarchy"
+}
+```
+
+`t` and the config menu cycle through every theme found for the session.
+Theme changes made in the UI are session-only unless `theme` is set in the
+config file.
+
+Palettes are read from Omarchy's `colors.toml` and mapped onto the UI: accent
+for highlights, foreground/background for text and popups, a background tint
+for selection, red/green for errors and success, and yellow/orange for titles.
+
+## Configuration
+
+The config directory is, in order:
+
+1. `$GRAYJAY_EXPORT_TUI_CONFIG`;
+2. the platform config directory (on Linux
+   `~/.config/grayjay-export-tui`);
+3. `./.config` as a fallback.
+
+Each of `config.json5`, `config.json`, `config.yaml`, `config.toml`, and
+`config.ini` that exists in that directory is loaded in that order. Built-in
+keybinding and style defaults are merged underneath. See
+`.config/config.json5` for the shape of a minimal config.
+
+Example:
+
+```json5
+{
+  "theme": "lawson-night",
+  "keybindings": {
+    "Normal": {
+      "<q>": "Quit",
+      "<Ctrl-d>": "Quit",
+      "<Ctrl-z>": "Suspend"
+    }
+  }
+}
+```
+
+Environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `GRAYJAY_EXPORT_TUI_CONFIG` | Override the config directory. |
+| `GRAYJAY_EXPORT_TUI_DATA` | Override the data directory (logs). |
+| `GRAYJAY_EXPORT_TUI_LOG_LEVEL` | Log level; `RUST_LOG` takes precedence. |
+
+Logs are written to `grayjay-export-tui.log` in the data directory (defaults to
+`~/.local/share/grayjay-export-tui`, falling back to `./.data`).
+
+## Development
+
+```sh
+cargo test --locked --all-features --workspace
+cargo fmt --all --check
+cargo clippy --all-targets --all-features --workspace -- -D warnings
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples
+```
+
+`.github/workflows/ci.yml` uses the nightly toolchain for all of these.
+`AGENTS.md` documents the code layout and known baseline lint/format issues.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
