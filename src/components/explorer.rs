@@ -90,7 +90,6 @@ enum InputMode {
 enum EditKind {
     Subscription,
     Playlist,
-    GroupJson,
     GroupName,
     GroupUrl,
     HistoryUrl,
@@ -1209,19 +1208,6 @@ impl Explorer {
                     Ok("Playlist added.".into())
                 }
             }
-            EditKind::GroupJson => {
-                let g: SubscriptionGroup =
-                    serde_json::from_str(&edit.buffer).map_err(|e| format!("Invalid JSON: {e}"))?;
-                if let Some(i) = edit.index {
-                    self.archive.subscription_groups[i] = g;
-                    Ok("Group updated.".into())
-                } else {
-                    self.archive.subscription_groups.push(g);
-                    self.list_state
-                        .select(Some(self.archive.subscription_groups.len() - 1));
-                    Ok("Group added.".into())
-                }
-            }
             EditKind::GroupName => {
                 let name = edit.buffer.trim().to_string();
                 if name.is_empty() {
@@ -1536,10 +1522,7 @@ impl Explorer {
             .map(|e| {
                 matches!(
                     e.kind,
-                    EditKind::Playlist
-                        | EditKind::GroupJson
-                        | EditKind::VideoJson
-                        | EditKind::ChannelJson
+                    EditKind::Playlist | EditKind::VideoJson | EditKind::ChannelJson
                 )
             })
             .unwrap_or(false);
@@ -2060,7 +2043,7 @@ impl Explorer {
         f.render_widget(Clear, popup_area);
         let bottom_hint = if matches!(
             edit.kind,
-            EditKind::Playlist | EditKind::GroupJson | EditKind::VideoJson | EditKind::ChannelJson
+            EditKind::Playlist | EditKind::VideoJson | EditKind::ChannelJson
         ) {
             " Ctrl+S save  Esc cancel "
         } else {
