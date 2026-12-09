@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -684,10 +683,10 @@ impl Explorer {
             Tab::Overview => {}
             Tab::Settings => {
                 let keys = self.settings_keys();
-                if let Some(key) = keys.get(i) {
-                    if let Some(s) = self.archive.settings.as_mut() {
-                        s.remove_property(key);
-                    }
+                if let Some(key) = keys.get(i)
+                    && let Some(s) = self.archive.settings.as_mut()
+                {
+                    s.remove_property(key);
                 }
             }
             Tab::Subscriptions => {
@@ -866,13 +865,13 @@ impl Explorer {
         };
         if ge.selected >= 3 {
             let url_idx = ge.selected.saturating_sub(3);
-            if let Some(g) = self.archive.subscription_groups.get(ge.group_index) {
-                if url_idx < g.urls.len() {
-                    self.pending_delete = Some(DeleteTarget::GroupUrl);
-                    self.set_mode(InputMode::ConfirmDelete);
-                    self.set_status("Remove selected URL from group? (y/n)");
-                    return;
-                }
+            if let Some(g) = self.archive.subscription_groups.get(ge.group_index)
+                && url_idx < g.urls.len()
+            {
+                self.pending_delete = Some(DeleteTarget::GroupUrl);
+                self.set_mode(InputMode::ConfirmDelete);
+                self.set_status("Remove selected URL from group? (y/n)");
+                return;
             }
             self.set_status("No URL selected.");
         } else {
@@ -883,21 +882,21 @@ impl Explorer {
     }
 
     fn apply_delete_group_url(&mut self) {
-        if let Some(ge) = &mut self.group_editor {
-            if ge.selected >= 3 {
-                let url_idx = ge.selected.saturating_sub(3);
-                if let Some(g) = self.archive.subscription_groups.get_mut(ge.group_index) {
-                    if url_idx < g.urls.len() {
-                        g.urls.remove(url_idx);
-                        g.last_change = now_unix();
-                        self.dirty = true;
-                        let len = 3 + g.urls.len();
-                        if ge.selected >= len && len > 0 {
-                            ge.selected = len - 1;
-                        }
-                        self.set_status("URL removed from group.");
-                    }
+        if let Some(ge) = &mut self.group_editor
+            && ge.selected >= 3
+        {
+            let url_idx = ge.selected.saturating_sub(3);
+            if let Some(g) = self.archive.subscription_groups.get_mut(ge.group_index)
+                && url_idx < g.urls.len()
+            {
+                g.urls.remove(url_idx);
+                g.last_change = now_unix();
+                self.dirty = true;
+                let len = 3 + g.urls.len();
+                if ge.selected >= len && len > 0 {
+                    ge.selected = len - 1;
                 }
+                self.set_status("URL removed from group.");
             }
         }
         self.pending_delete = None;
@@ -961,7 +960,7 @@ impl Explorer {
         self.archive
             .plugin_settings
             .entry(plugin_id.clone())
-            .or_insert_with(BTreeMap::new);
+            .or_default();
         self.prop_editor = Some(PropEditorState {
             target: PropTarget::PluginSettings(plugin_id),
             selected: 0,
@@ -1379,10 +1378,7 @@ impl Explorer {
                     self.archive
                         .plugins
                         .insert(id.clone(), edit.buffer.trim().to_string());
-                    self.archive
-                        .plugin_settings
-                        .entry(id.clone())
-                        .or_insert_with(BTreeMap::new);
+                    self.archive.plugin_settings.entry(id.clone()).or_default();
                     let keys = self.plugin_keys();
                     if let Some(pos) = keys.iter().position(|k| k == &id) {
                         self.list_state.select(Some(pos));
@@ -1458,12 +1454,12 @@ impl Explorer {
                         self.list_state.select(Some(pos));
                     }
                 }
-                if let Some(p) = &mut self.prop_editor {
-                    if let PropTarget::GlobalSettings = p.target {
-                        let pkeys = p.keys(&self.archive);
-                        if let Some(pos) = pkeys.iter().position(|k| k == &key) {
-                            p.selected = pos;
-                        }
+                if let Some(p) = &mut self.prop_editor
+                    && let PropTarget::GlobalSettings = p.target
+                {
+                    let pkeys = p.keys(&self.archive);
+                    if let Some(pos) = pkeys.iter().position(|k| k == &key) {
+                        p.selected = pos;
                     }
                 }
                 if edit.is_new {
@@ -1511,16 +1507,15 @@ impl Explorer {
                     .archive
                     .plugin_settings
                     .entry(plugin_id.clone())
-                    .or_insert_with(BTreeMap::new);
+                    .or_default();
                 map.insert(key.clone(), value);
-                if let Some(p) = &mut self.prop_editor {
-                    if let PropTarget::PluginSettings(id) = &p.target {
-                        if id == &plugin_id {
-                            let keys = p.keys(&self.archive);
-                            if let Some(pos) = keys.iter().position(|k| k == &key) {
-                                p.selected = pos;
-                            }
-                        }
+                if let Some(p) = &mut self.prop_editor
+                    && let PropTarget::PluginSettings(id) = &p.target
+                    && id == &plugin_id
+                {
+                    let keys = p.keys(&self.archive);
+                    if let Some(pos) = keys.iter().position(|k| k == &key) {
+                        p.selected = pos;
                     }
                 }
                 if edit.is_new {
