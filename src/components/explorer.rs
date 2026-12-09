@@ -1803,7 +1803,7 @@ impl Explorer {
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from("  Use ←/→ or Tab to switch sections."),
+            Line::from("  Use h/l, ←/→ or Tab to switch sections."),
             Line::from("  Press 'a' to add, 'e'/Enter to edit, 'x' to delete items."),
             Line::from("  Settings tab: add/edit/remove config properties by name and value."),
             Line::from(
