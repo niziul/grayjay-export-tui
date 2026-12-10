@@ -224,7 +224,8 @@ impl Explorer {
     pub fn new(archive: ExportArchive, path: PathBuf) -> Self {
         let mut list_state = ListState::default();
         list_state.select(Some(0));
-        Self {
+        let unparsed = archive.unparsed_count();
+        let mut explorer = Self {
             command_tx: None,
             config: Config::default(),
             archive,
@@ -242,7 +243,13 @@ impl Explorer {
             theme_name: ThemeName::default(),
             help_scroll: 0,
             config_menu_selected: 0,
+        };
+        if unparsed > 0 {
+            explorer.set_status(format!(
+                "Loaded with {unparsed} unparsed item(s) kept as-is; s is blocked, Ctrl-S saves anyway."
+            ));
         }
+        explorer
     }
 
     fn theme(&self) -> Theme {
@@ -739,11 +746,25 @@ impl Explorer {
         self.set_status("Item deleted.");
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, force: bool) {
+        let unparsed = self.archive.unparsed_count();
+        if unparsed > 0 && !force {
+            self.set_status(format!(
+                "{unparsed} unparsed item(s) kept as-is; press Ctrl-S to save anyway or r to reload."
+            ));
+            return;
+        }
         match self.archive.save(&self.path) {
             Ok(()) => {
                 self.dirty = false;
-                self.set_status(format!("Saved to {}", self.path.display()));
+                if unparsed > 0 {
+                    self.set_status(format!(
+                        "Saved to {} (unparsed data preserved verbatim)",
+                        self.path.display()
+                    ));
+                } else {
+                    self.set_status(format!("Saved to {}", self.path.display()));
+                }
             }
             Err(e) => {
                 self.set_status(format!("Save failed: {e}"));
@@ -926,7 +947,8 @@ impl Explorer {
             KeyCode::Char('a') => self.start_group_add_url(),
             KeyCode::Char('e') | KeyCode::Enter => self.start_group_edit_selected(),
             KeyCode::Char('x') | KeyCode::Delete => self.start_group_delete_selected(),
-            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => self.save(true),
+            KeyCode::Char('s') => self.save(false),
             KeyCode::Home => {
                 if let Some(ge) = &mut self.group_editor {
                     ge.selected = 0;
@@ -1154,7 +1176,8 @@ impl Explorer {
             KeyCode::Char('a') => self.start_prop_add(),
             KeyCode::Char('e') | KeyCode::Enter => self.start_prop_edit(),
             KeyCode::Char('x') | KeyCode::Delete => self.start_prop_delete(),
-            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => self.save(true),
+            KeyCode::Char('s') => self.save(false),
             KeyCode::Home => {
                 if let Some(p) = &mut self.prop_editor {
                     p.selected = 0;
@@ -1747,7 +1770,8 @@ impl Explorer {
             .map(|e| e.version.clone())
             .unwrap_or_else(|| "unknown".into());
         let settings_count = self.settings_keys().len();
-        let lines = vec![
+        let unparsed = a.unparsed_count();
+        let mut lines = vec![
             Line::from(Span::styled(
                 "Export summary",
                 Style::default()
@@ -1779,6 +1803,7 @@ impl Explorer {
             Line::from(format!("  Cached videos:       {}", a.cache_videos.len())),
             Line::from(format!("  Cached channels:     {}", a.cache_channels.len())),
             Line::from(format!("  Watch later:         {}", a.watch_later.len())),
+            Line::from(format!("  Unparsed items:      {unparsed} (kept as-is)")),
             Line::from(""),
             Line::from(Span::styled(
                 "Tips",
@@ -1798,6 +1823,21 @@ impl Explorer {
             Line::from("  Press 's' to save changes back to the zip, 'r' to reload."),
             Line::from("  Multiline/JSON editors use Ctrl+S to save; single-line use Enter."),
         ];
+        if !a.load_warnings.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Load warnings",
+                Style::default()
+                    .fg(theme.error)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            for warning in &a.load_warnings {
+                lines.push(Line::from(format!("  {warning}")));
+            }
+            lines.push(Line::from(
+                "  's' is blocked while these exist; press Ctrl-S to save anyway.",
+            ));
+        }
         Text::from(lines)
     }
 
@@ -1860,7 +1900,10 @@ impl Explorer {
             row("h/l, ←/→, Tab", "switch section"),
             row("j/k, ↑/↓", "move selection / scroll detail"),
             row("a / e / x", "add / edit / delete item"),
-            row("s / r", "save zip / reload from disk"),
+            row(
+                "s / Ctrl-S / r",
+                "save / save with unparsed data / reload from disk",
+            ),
             row("c", "config menu (theme and property editors)"),
             row("t", "cycle color theme"),
             row("? / F1", "show this help"),
@@ -2429,7 +2472,8 @@ impl Component for Explorer {
                     );
                 }
             }
-            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => self.save(true),
+            KeyCode::Char('s') => self.save(false),
             KeyCode::Char('r') => match ExportArchive::load(&self.path) {
                 Ok(a) => {
                     self.archive = a;
@@ -2976,6 +3020,66 @@ mod tests {
         let rendered = rendered_text(&mut explorer);
         assert!(rendered.contains("Color theme"), "config options missing");
         assert!(rendered.contains("Options"), "config detail missing");
+    }
+
+    #[test]
+    fn save_is_blocked_until_unparsed_data_is_acknowledged() {
+        let mut explorer = Explorer {
+            archive: ExportArchive {
+                unparsed_entries: [("settings".to_string(), b"broken".to_vec())].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::empty()))
+            .unwrap();
+
+        assert!(
+            explorer.status.contains("unparsed"),
+            "status: {}",
+            explorer.status
+        );
+        assert!(
+            explorer.status.contains("Ctrl-S"),
+            "status: {}",
+            explorer.status
+        );
+    }
+
+    #[test]
+    fn ctrl_s_forces_save_with_unparsed_data() {
+        let path = std::env::temp_dir().join(format!(
+            "grayjay-export-tui-{}-forced-save.zip",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut explorer = Explorer {
+            archive: ExportArchive {
+                unparsed_entries: [("settings".to_string(), b"broken".to_vec())].into(),
+                ..Default::default()
+            },
+            path: path.clone(),
+            ..Default::default()
+        };
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+            .unwrap();
+
+        assert!(path.exists(), "forced save did not write the archive");
+        let reloaded = ExportArchive::load(&path).unwrap();
+        assert_eq!(
+            reloaded.unparsed_entries.get("settings").map(Vec::as_slice),
+            Some(b"broken".as_slice())
+        );
+        assert!(
+            explorer.status.contains("preserved verbatim"),
+            "status: {}",
+            explorer.status
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
