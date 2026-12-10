@@ -83,6 +83,7 @@ enum InputMode {
     PropertyList,
     GroupEditor,
     ConfirmDiscard,
+    Filter,
     Help,
     ConfigMenu,
 }
@@ -223,6 +224,8 @@ pub struct Explorer {
     group_editor: Option<GroupEditorState>,
     pending_delete: Option<DeleteTarget>,
     pending_discard: Option<DiscardTarget>,
+    /// Incremental filter query per tab; empty means everything is shown.
+    filters: [String; Tab::ALL.len()],
     theme_name: ThemeName,
     help_scroll: u16,
     config_menu_selected: usize,
@@ -249,6 +252,7 @@ impl Explorer {
             group_editor: None,
             pending_delete: None,
             pending_discard: None,
+            filters: Default::default(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
             config_menu_selected: 0,
@@ -405,7 +409,16 @@ impl Explorer {
         self.archive.plugins.keys().cloned().collect()
     }
 
-    fn list_len(&self) -> usize {
+    fn filter(&self) -> &str {
+        &self.filters[self.tab_index]
+    }
+
+    fn filter_is_active(&self) -> bool {
+        !self.filter().trim().is_empty()
+    }
+
+    /// Number of items on the current tab before filtering.
+    fn total_len(&self) -> usize {
         match self.current_tab() {
             Tab::Overview => 0,
             Tab::Settings => self.settings_keys().len(),
@@ -419,8 +432,134 @@ impl Explorer {
         }
     }
 
+    /// Text searched by the incremental filter for one archive item.
+    fn item_haystack(&self, index: usize) -> String {
+        match self.current_tab() {
+            Tab::Overview => String::new(),
+            Tab::Settings => self.settings_keys().get(index).cloned().unwrap_or_default(),
+            Tab::Subscriptions => self
+                .archive
+                .subscriptions
+                .get(index)
+                .cloned()
+                .unwrap_or_default(),
+            Tab::Groups => self
+                .archive
+                .subscription_groups
+                .get(index)
+                .map(|g| g.name.clone())
+                .unwrap_or_default(),
+            Tab::History => self
+                .archive
+                .history
+                .get(index)
+                .map(|h| format!("{} {}", h.title, h.url))
+                .unwrap_or_default(),
+            Tab::Playlists => self
+                .archive
+                .playlists
+                .get(index)
+                .cloned()
+                .unwrap_or_default(),
+            Tab::Plugins => {
+                let keys = self.plugin_keys();
+                match keys.get(index) {
+                    Some(key) => format!(
+                        "{key} {}",
+                        self.archive.plugins.get(key).cloned().unwrap_or_default()
+                    ),
+                    None => String::new(),
+                }
+            }
+            Tab::Videos => self
+                .archive
+                .cache_videos
+                .get(index)
+                .map(|v| {
+                    let mut haystack = v.name.clone().unwrap_or_default();
+                    if let Some(author) = v.author.as_ref().and_then(|a| a.name.as_ref()) {
+                        haystack.push(' ');
+                        haystack.push_str(author);
+                    }
+                    haystack
+                })
+                .unwrap_or_default(),
+            Tab::Channels => self
+                .archive
+                .cache_channels
+                .get(index)
+                .and_then(|c| c.name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Archive indices visible on the current tab, in display order.
+    fn visible_indices(&self) -> Vec<usize> {
+        let total = self.total_len();
+        let needle = self.filter().trim().to_lowercase();
+        if needle.is_empty() {
+            return (0..total).collect();
+        }
+        (0..total)
+            .filter(|&index| self.item_haystack(index).to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    fn list_len(&self) -> usize {
+        self.visible_indices().len()
+    }
+
+    /// Archive index of the selected row, mapping through the filter.
     fn selected(&self) -> Option<usize> {
-        self.list_state.selected()
+        let position = self.list_state.selected()?;
+        self.visible_indices().get(position).copied()
+    }
+
+    /// Select an archive index even when a filter is active.
+    fn select_real(&mut self, index: usize) {
+        let visible = self.visible_indices();
+        if let Some(position) = visible.iter().position(|&i| i == index) {
+            self.list_state.select(Some(position));
+        } else if visible.is_empty() {
+            self.list_state.select(None);
+        } else {
+            self.list_state
+                .select(Some(visible.len().saturating_sub(1)));
+        }
+        self.detail_scroll = 0;
+    }
+
+    fn clear_filter(&mut self) {
+        self.filters[self.tab_index].clear();
+        self.reset_list();
+    }
+
+    fn handle_filter_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.clear_filter();
+                self.set_mode(InputMode::Normal);
+                self.set_status("Filter cleared.");
+            }
+            KeyCode::Enter => {
+                self.set_mode(InputMode::Normal);
+                self.set_status(format!(
+                    "Filter applied: {} ({} of {}).",
+                    self.filter(),
+                    self.list_len(),
+                    self.total_len()
+                ));
+            }
+            KeyCode::Backspace => {
+                self.filters[self.tab_index].pop();
+                self.reset_list();
+            }
+            KeyCode::Char(c) => {
+                self.filters[self.tab_index].push(c);
+                self.reset_list();
+            }
+            _ => {}
+        }
     }
 
     fn reset_list(&mut self) {
@@ -438,7 +577,7 @@ impl Explorer {
         if len == 0 {
             return;
         }
-        let i = match self.selected() {
+        let i = match self.list_state.selected() {
             Some(i) => (i + 1).min(len - 1),
             None => 0,
         };
@@ -451,7 +590,7 @@ impl Explorer {
         if len == 0 {
             return;
         }
-        let i = match self.selected() {
+        let i = match self.list_state.selected() {
             Some(i) => i.saturating_sub(1),
             None => 0,
         };
@@ -744,11 +883,12 @@ impl Explorer {
             }
         }
         self.dirty = true;
-        let len = self.list_len();
-        if len == 0 {
+        let total = self.total_len();
+        if total == 0 {
             self.list_state.select(None);
-        } else if i >= len {
-            self.list_state.select(Some(len - 1));
+            self.detail_scroll = 0;
+        } else {
+            self.select_real(i.min(total - 1));
         }
         self.set_mode(InputMode::Normal);
         self.pending_delete = None;
@@ -1303,7 +1443,7 @@ impl Explorer {
                     };
                     self.archive.subscription_groups.push(group);
                     let idx = self.archive.subscription_groups.len() - 1;
-                    self.list_state.select(Some(idx));
+                    self.select_real(idx);
                     // open editor so user can add URLs immediately
                     self.group_editor = Some(GroupEditorState {
                         group_index: idx,
@@ -1408,7 +1548,8 @@ impl Explorer {
                     Ok("History entry updated.".into())
                 } else {
                     self.archive.history.push(entry);
-                    self.list_state.select(Some(self.archive.history.len() - 1));
+                    let idx = self.archive.history.len() - 1;
+                    self.select_real(idx);
                     Ok("History entry added.".into())
                 }
             }
@@ -1441,7 +1582,7 @@ impl Explorer {
                     self.archive.plugin_settings.entry(id.clone()).or_default();
                     let keys = self.plugin_keys();
                     if let Some(pos) = keys.iter().position(|k| k == &id) {
-                        self.list_state.select(Some(pos));
+                        self.select_real(pos);
                     }
                     Ok("Plugin added.".into())
                 } else if let Some(k) = edit.aux {
@@ -1461,8 +1602,8 @@ impl Explorer {
                     Ok("Video updated.".into())
                 } else {
                     self.archive.cache_videos.push(v);
-                    self.list_state
-                        .select(Some(self.archive.cache_videos.len() - 1));
+                    let idx = self.archive.cache_videos.len() - 1;
+                    self.select_real(idx);
                     Ok("Video added.".into())
                 }
             }
@@ -1474,8 +1615,8 @@ impl Explorer {
                     Ok("Channel updated.".into())
                 } else {
                     self.archive.cache_channels.push(v);
-                    self.list_state
-                        .select(Some(self.archive.cache_channels.len() - 1));
+                    let idx = self.archive.cache_channels.len() - 1;
+                    self.select_real(idx);
                     Ok("Channel added.".into())
                 }
             }
@@ -1511,7 +1652,7 @@ impl Explorer {
                 if self.current_tab() == Tab::Settings {
                     let keys = self.settings_keys();
                     if let Some(pos) = keys.iter().position(|k| k == &key) {
-                        self.list_state.select(Some(pos));
+                        self.select_real(pos);
                     }
                 }
                 if let Some(p) = &mut self.prop_editor
@@ -1948,6 +2089,7 @@ impl Explorer {
             heading("GLOBAL"),
             row("h/l, ←/→, Tab", "switch section"),
             row("j/k, ↑/↓", "move selection / scroll detail"),
+            row("/", "incremental filter on the current tab"),
             row("a / e / x", "add / edit / delete item"),
             row(
                 "s / Ctrl-S / r",
@@ -2204,6 +2346,25 @@ impl Explorer {
             .block(block)
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
+    fn draw_filter(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(70, 15, area);
+        f.render_widget(Clear, popup);
+        let text = Paragraph::new(Line::from(vec![
+            Span::styled("Filter: ", Style::default().fg(theme.title)),
+            Span::raw(self.filter().to_string()),
+            Span::styled("▌", Style::default().fg(theme.accent)),
+        ]))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Filter ")
+                .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+                .border_style(Style::default().fg(theme.accent)),
+        );
         f.render_widget(text, popup);
     }
 
@@ -2477,6 +2638,10 @@ impl Component for Explorer {
                 }
                 return Ok(None);
             }
+            InputMode::Filter => {
+                self.handle_filter_key(key);
+                return Ok(None);
+            }
             InputMode::PropertyList => {
                 self.handle_property_list_key(key);
                 return Ok(None);
@@ -2508,6 +2673,14 @@ impl Component for Explorer {
                 self.set_status("Config: ↑/↓ select, ←/→ theme, Enter open, Esc close.");
             }
             KeyCode::Char('t') => self.cycle_theme(),
+            KeyCode::Char('/') => {
+                if self.current_tab() == Tab::Overview {
+                    self.set_status("Overview has no list to filter.");
+                } else {
+                    self.set_mode(InputMode::Filter);
+                    self.set_status("Filter: type to narrow, Enter apply, Esc clear.");
+                }
+            }
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
                 self.tab_index = (self.tab_index + 1) % Tab::ALL.len();
                 self.reset_list();
@@ -2725,12 +2898,41 @@ impl Component for Explorer {
                 Tab::Overview => vec![],
             };
 
-            let list = List::new(items)
-                .block(Block::default().borders(Borders::ALL).title(format!(
-                    " {} ({}) ",
+            // Hide rows that do not match the incremental filter while keeping
+            // the original row order and numbering.
+            let visible = self.visible_indices();
+            let items: Vec<ListItem> = if visible.len() == self.total_len() {
+                items
+            } else {
+                let mut mask = vec![false; self.total_len()];
+                for index in visible {
+                    if let Some(slot) = mask.get_mut(index) {
+                        *slot = true;
+                    }
+                }
+                items
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        mask.get(index).copied().unwrap_or(false).then_some(item)
+                    })
+                    .collect()
+            };
+
+            let title = if self.filter_is_active() {
+                format!(
+                    " {} ({}/{}) · /{} ",
                     self.current_tab().title(),
-                    self.list_len()
-                )))
+                    self.list_len(),
+                    self.total_len(),
+                    truncate(self.filter(), 24)
+                )
+            } else {
+                format!(" {} ({}) ", self.current_tab().title(), self.list_len())
+            };
+
+            let list = List::new(items)
+                .block(Block::default().borders(Borders::ALL).title(title))
                 .highlight_style(
                     Style::default()
                         .bg(theme.selected_bg)
@@ -2753,7 +2955,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · {section_help} · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · s save · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -2785,6 +2987,7 @@ impl Component for Explorer {
             InputMode::ConfirmDiscard => self.draw_confirm_discard(frame, area),
             InputMode::PropertyList => self.draw_property_editor(frame, area),
             InputMode::GroupEditor => self.draw_group_editor(frame, area),
+            InputMode::Filter => self.draw_filter(frame, area),
             InputMode::Help => self.draw_help(frame, area),
             InputMode::ConfigMenu => self.draw_config_menu(frame, area),
             InputMode::Normal => {}
@@ -3041,6 +3244,85 @@ mod tests {
             .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn explorer_with_subscriptions() -> Explorer {
+        let tab_index = Tab::ALL
+            .iter()
+            .position(|tab| *tab == Tab::Subscriptions)
+            .unwrap();
+        let mut explorer = Explorer {
+            archive: ExportArchive {
+                subscriptions: vec![
+                    "https://youtube.com/@one".to_string(),
+                    "https://youtube.com/@two".to_string(),
+                    "https://peertube.example/@three".to_string(),
+                ],
+                ..Default::default()
+            },
+            tab_index,
+            ..Default::default()
+        };
+        explorer.reset_list();
+        explorer
+    }
+
+    #[test]
+    fn incremental_filter_narrows_the_current_tab() {
+        let mut explorer = explorer_with_subscriptions();
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::Filter);
+
+        for c in "TWO".chars() {
+            explorer
+                .handle_key_event(KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()))
+                .unwrap();
+        }
+
+        assert_eq!(explorer.list_len(), 1);
+        assert_eq!(explorer.selected(), Some(1));
+        let rendered = rendered_text(&mut explorer);
+        assert!(
+            rendered.contains("1/3"),
+            "filtered count missing: {rendered}"
+        );
+        assert!(rendered.contains("/TWO"), "query missing from title");
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert_eq!(explorer.list_len(), 3);
+        assert!(!explorer.filter_is_active());
+    }
+
+    #[test]
+    fn filter_is_per_tab_and_enter_keeps_the_query() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.filters[explorer.tab_index] = "peertube".to_string();
+        explorer.reset_list();
+        assert_eq!(explorer.list_len(), 1);
+        assert_eq!(explorer.selected(), Some(2));
+
+        explorer.tab_index = Tab::ALL
+            .iter()
+            .position(|tab| *tab == Tab::History)
+            .unwrap();
+        explorer.reset_list();
+        assert_eq!(explorer.list_len(), 0, "history has no rows");
+        assert!(!explorer.filter_is_active());
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::Normal);
     }
 
     #[test]
