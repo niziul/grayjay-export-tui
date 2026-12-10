@@ -49,7 +49,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 9 | `feat/sort-dedupe` | Sort keys per tab; dedupe URLs via confirm modal (undoable) | [x] |
 | 10 | `feat/history-prune` | Delete older than N days / keep last N, through the confirm modal | [x] |
 | 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [x] |
-| 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [ ] |
+| 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [x] |
 | 13 | `feat/save-as` | `S` writes to a new path and updates the session path | [ ] |
 | 14 | `feat/mouse-paste` | Enable wheel scroll + bracketed paste; drop dead-code expectations | [ ] |
 | 15 | `feat/footer-hints` | Per-tab key hints and empty-state placeholders | [ ] |
