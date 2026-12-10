@@ -93,6 +93,7 @@ Normal mode:
 | `R` | Rebuild the video/channel caches, dropping entries nothing references |
 | `Enter` | Edit the selected item; on Groups, open the group editor |
 | `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
+| `S` | Save as: write to a new path and keep editing that file |
 | `c` | Config menu (theme, settings editors, paths) |
 | `t` | Cycle color theme |
 | `p` | Edit plugin settings (Plugins) or open the prune menu (History) |
