@@ -9,6 +9,8 @@ pub enum Action {
     Suspend,
     Resume,
     Quit,
+    /// Quit after the user confirmed discarding unsaved changes.
+    ForceQuit,
     ClearScreen,
     Error(String),
     Help,

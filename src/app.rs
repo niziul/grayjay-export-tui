@@ -146,7 +146,12 @@ impl App {
                 Action::Tick => {
                     self.last_tick_key_events.drain(..);
                 }
-                Action::Quit => self.should_quit = true,
+                Action::Quit => {
+                    if self.components.iter().all(|component| component.can_quit()) {
+                        self.should_quit = true;
+                    }
+                }
+                Action::ForceQuit => self.should_quit = true,
                 Action::Suspend => self.should_suspend = true,
                 Action::Resume => self.should_suspend = false,
                 Action::ClearScreen => tui.terminal.clear()?,
