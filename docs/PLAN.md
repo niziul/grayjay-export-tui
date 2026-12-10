@@ -43,7 +43,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
-| 6 | `feat/ezip` | Open unencrypted `.ezip` auto-backups; clear error when encrypted | [ ] |
+| 6 | `feat/ezip` | Open unencrypted `.ezip` auto-backups; clear error when encrypted | [x] |
 | 7 | `feat/filter` | `/` incremental filter per tab, `Esc` clears, `filtered/total` in title | [ ] |
 | 8 | `feat/undo` | Snapshot stack (20), `u` restores, cleared by save/reload | [ ] |
 | 9 | `feat/sort-dedupe` | Sort keys per tab; dedupe URLs via confirm modal (undoable) | [ ] |
