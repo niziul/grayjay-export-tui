@@ -81,6 +81,7 @@ Normal mode:
 | --- | --- |
 | `h` / `l`, `←` / `→`, `Tab` / `Shift-Tab` | Switch section |
 | `j` / `k` | Move selection |
+| `/` | Incremental filter on the current tab (`Esc` clears, `Enter` keeps it) |
 | `↑` / `↓` | Scroll the detail pane |
 | `PgUp` / `PgDn` | Move selection by 10 |
 | `g` / `G`, `Home` / `End` | Jump to first / last item |
