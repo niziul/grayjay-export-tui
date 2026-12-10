@@ -87,6 +87,7 @@ enum InputMode {
     Filter,
     PruneMenu,
     PruneInput,
+    MergeInput,
     Help,
     ConfigMenu,
 }
@@ -229,6 +230,45 @@ struct PruneState {
     buffer: String,
 }
 
+/// What a merge changed, for the status line.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct MergeReport {
+    subscriptions: usize,
+    playlists: usize,
+    new_groups: usize,
+    updated_groups: usize,
+    group_urls: usize,
+}
+
+impl MergeReport {
+    fn total(&self) -> usize {
+        self.subscriptions + self.playlists + self.new_groups + self.group_urls
+    }
+
+    fn summary(&self, source: &std::path::Path) -> String {
+        if self.total() == 0 {
+            return format!("Nothing new to merge from {}.", source.display());
+        }
+        let mut parts = Vec::new();
+        if self.subscriptions > 0 {
+            parts.push(format!("{} subscriptions", self.subscriptions));
+        }
+        if self.playlists > 0 {
+            parts.push(format!("{} playlists", self.playlists));
+        }
+        if self.new_groups > 0 {
+            parts.push(format!("{} new groups", self.new_groups));
+        }
+        if self.updated_groups > 0 {
+            parts.push(format!("{} updated groups", self.updated_groups));
+        }
+        if self.group_urls > 0 {
+            parts.push(format!("{} group URLs", self.group_urls));
+        }
+        format!("Merged {} from {}.", parts.join(", "), source.display())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SortMode {
     #[default]
@@ -294,6 +334,7 @@ pub struct Explorer {
     sort_modes: [SortMode; Tab::ALL.len()],
     prune: Option<PruneState>,
     prune_selected: usize,
+    merge_buffer: String,
     /// Recent pre-change snapshots, oldest first.
     undo: VecDeque<UndoStep>,
     theme_name: ThemeName,
@@ -326,6 +367,7 @@ impl Explorer {
             sort_modes: Default::default(),
             prune: None,
             prune_selected: 0,
+            merge_buffer: String::new(),
             undo: VecDeque::new(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
@@ -894,6 +936,62 @@ impl Explorer {
         self.reset_list();
         self.set_mode(InputMode::Normal);
         self.set_status(format!("Deleted {count} history entries. Press u to undo."));
+    }
+
+    fn open_merge_prompt(&mut self) {
+        self.merge_buffer.clear();
+        self.set_mode(InputMode::MergeInput);
+        self.set_status(
+            "Merge from another export: type a .zip/.ezip path, Enter merge, Esc cancel.",
+        );
+    }
+
+    fn handle_merge_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.merge_buffer.clear();
+                self.set_mode(InputMode::Normal);
+                self.set_status("Merge cancelled.");
+            }
+            KeyCode::Backspace => {
+                self.merge_buffer.pop();
+            }
+            KeyCode::Enter => self.apply_merge(),
+            KeyCode::Char(c) => self.merge_buffer.push(c),
+            _ => {}
+        }
+    }
+
+    fn apply_merge(&mut self) {
+        let raw = self.merge_buffer.trim().to_string();
+        if raw.is_empty() {
+            self.set_status("Type a path to another export archive first.");
+            return;
+        }
+        let path = expand_tilde(&raw);
+        if path == self.path {
+            self.set_status("That is the archive already open.");
+            return;
+        }
+        let other = match ExportArchive::load(&path) {
+            Ok(other) => other,
+            Err(e) => {
+                self.set_status(format!("Merge failed: {e}"));
+                return;
+            }
+        };
+        let (merged, report) = merge_archive(&self.archive, &other);
+        self.set_mode(InputMode::Normal);
+        self.merge_buffer.clear();
+        if report.total() == 0 {
+            self.set_status(report.summary(&path));
+            return;
+        }
+        self.push_undo();
+        self.archive = merged;
+        self.dirty = true;
+        self.reset_list();
+        self.set_status(format!("{} Press u to undo.", report.summary(&path)));
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent) {
@@ -2488,6 +2586,10 @@ impl Explorer {
             row("a / e / x", "add / edit / delete item"),
             row("u", "undo the last change (last 20 edits)"),
             row("o / d", "cycle sort order / remove duplicate URLs"),
+            row(
+                "m",
+                "merge subscriptions, playlists, and groups from another export",
+            ),
             row("p", "plugin settings (Plugins) or prune menu (History)"),
             row(
                 "s / Ctrl-S / r",
@@ -2821,6 +2923,38 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
+    fn draw_merge_input(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(74, 22, area);
+        f.render_widget(Clear, popup);
+        let lines = vec![
+            Line::from(Span::styled(
+                "Merge subscriptions, playlists, and groups from:",
+                Style::default().fg(theme.title),
+            )),
+            Line::from(""),
+            Line::from(vec![
+                Span::raw("> "),
+                Span::styled(self.merge_buffer.clone(), Style::default().fg(theme.accent)),
+                Span::styled("▌", Style::default().fg(theme.accent)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Type a .zip/.ezip path (~ allowed) · Enter merge · Esc cancel",
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Merge export ")
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
+        let text = Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
     fn draw_filter(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme();
         let popup = centered_rect(70, 15, area);
@@ -3126,6 +3260,10 @@ impl Component for Explorer {
                 self.handle_prune_input_key(key);
                 return Ok(None);
             }
+            InputMode::MergeInput => {
+                self.handle_merge_key(key);
+                return Ok(None);
+            }
             InputMode::PropertyList => {
                 self.handle_property_list_key(key);
                 return Ok(None);
@@ -3214,6 +3352,7 @@ impl Component for Explorer {
             KeyCode::Char('u') => self.undo(),
             KeyCode::Char('o') => self.cycle_sort(),
             KeyCode::Char('d') => self.start_dedupe(),
+            KeyCode::Char('m') => self.open_merge_prompt(),
             KeyCode::Char('p') => {
                 if self.current_tab() == Tab::Plugins {
                     self.open_plugin_prop_editor();
@@ -3450,7 +3589,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · s save · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -3485,6 +3624,7 @@ impl Component for Explorer {
             InputMode::Filter => self.draw_filter(frame, area),
             InputMode::PruneMenu => self.draw_prune_menu(frame, area),
             InputMode::PruneInput => self.draw_prune_input(frame, area),
+            InputMode::MergeInput => self.draw_merge_input(frame, area),
             InputMode::Help => self.draw_help(frame, area),
             InputMode::ConfigMenu => self.draw_config_menu(frame, area),
             InputMode::Normal => {}
@@ -3492,6 +3632,110 @@ impl Component for Explorer {
 
         Ok(())
     }
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(home) = std::env::var_os("HOME") {
+        if trimmed == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn group_merge_key(group: &SubscriptionGroup) -> String {
+    if group.id.trim().is_empty() {
+        format!("name:{}", group.name.trim().to_lowercase())
+    } else {
+        format!("id:{}", group.id.trim())
+    }
+}
+
+fn merge_string_list(
+    target: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    source: &[String],
+) -> usize {
+    let mut added = 0;
+    for item in source {
+        let value = item.trim();
+        if !value.is_empty() && seen.insert(value.to_string()) {
+            target.push(value.to_string());
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Merge subscriptions, playlists, and subscription groups, skipping entries
+/// the target already has.
+fn merge_archive(target: &ExportArchive, source: &ExportArchive) -> (ExportArchive, MergeReport) {
+    let mut merged = target.clone();
+    let mut report = MergeReport::default();
+
+    let mut seen_subscriptions: HashSet<String> = merged
+        .subscriptions
+        .iter()
+        .map(|url| url.trim().to_string())
+        .collect();
+    report.subscriptions = merge_string_list(
+        &mut merged.subscriptions,
+        &mut seen_subscriptions,
+        &source.subscriptions,
+    );
+
+    let mut seen_playlists: HashSet<String> = merged
+        .playlists
+        .iter()
+        .map(|playlist| playlist.trim().to_string())
+        .collect();
+    report.playlists = merge_string_list(
+        &mut merged.playlists,
+        &mut seen_playlists,
+        &source.playlists,
+    );
+
+    let mut indices: std::collections::HashMap<String, usize> = merged
+        .subscription_groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| (group_merge_key(group), index))
+        .collect();
+    let now = now_unix();
+    for group in &source.subscription_groups {
+        let key = group_merge_key(group);
+        if let Some(&index) = indices.get(&key) {
+            let existing = &mut merged.subscription_groups[index];
+            let mut seen: HashSet<String> = existing
+                .urls
+                .iter()
+                .map(|url| url.trim().to_string())
+                .collect();
+            let added = merge_string_list(&mut existing.urls, &mut seen, &group.urls);
+            if added > 0 {
+                existing.last_change = now;
+                report.updated_groups += 1;
+                report.group_urls += added;
+            }
+        } else {
+            let mut incoming = group.clone();
+            let mut seen = HashSet::new();
+            incoming.urls.retain(|url| {
+                let value = url.trim();
+                !value.is_empty() && seen.insert(value.to_string())
+            });
+            indices.insert(key, merged.subscription_groups.len());
+            report.new_groups += 1;
+            report.group_urls += incoming.urls.len();
+            merged.subscription_groups.push(incoming);
+        }
+    }
+
+    (merged, report)
 }
 
 fn duplicate_strings(items: &[String]) -> usize {
@@ -3995,6 +4239,153 @@ mod tests {
             vec!["https://a.example", "https://b.example"]
         );
         assert!(explorer.status.contains("Removed 1"));
+    }
+
+    #[test]
+    fn merge_adds_new_items_and_skips_duplicates() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.archive.playlists = vec!["{\"id\":\"one\"}".to_string()];
+        let source = ExportArchive {
+            subscriptions: vec![
+                "https://youtube.com/@one".into(),
+                " https://new.example/@four ".into(),
+                "https://new.example/@four".into(),
+            ],
+            playlists: vec!["{\"id\":\"one\"}".into(), "{\"id\":\"two\"}".into()],
+            ..Default::default()
+        };
+
+        let (merged, report) = merge_archive(&explorer.archive, &source);
+
+        assert_eq!(report.subscriptions, 1);
+        assert_eq!(report.playlists, 1);
+        assert_eq!(merged.subscriptions.len(), 4);
+        assert_eq!(merged.subscriptions[3], "https://new.example/@four");
+        assert_eq!(
+            merged.playlists,
+            vec!["{\"id\":\"one\"}", "{\"id\":\"two\"}"]
+        );
+
+        let (_, empty) = merge_archive(&merged, &merged);
+        assert_eq!(
+            empty.total(),
+            0,
+            "merging an archive into itself is a no-op"
+        );
+    }
+
+    #[test]
+    fn merge_matches_groups_by_id_and_by_name() {
+        let target = ExportArchive {
+            subscription_groups: vec![
+                SubscriptionGroup {
+                    id: "g1".into(),
+                    name: "One".into(),
+                    urls: vec!["https://a.example".into()],
+                    ..Default::default()
+                },
+                SubscriptionGroup {
+                    name: "Named".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let source = ExportArchive {
+            subscription_groups: vec![
+                SubscriptionGroup {
+                    id: "g1".into(),
+                    name: "Renamed".into(),
+                    urls: vec!["https://a.example".into(), "https://b.example".into()],
+                    ..Default::default()
+                },
+                SubscriptionGroup {
+                    name: "named".into(),
+                    urls: vec!["https://c.example".into()],
+                    ..Default::default()
+                },
+                SubscriptionGroup {
+                    id: "g2".into(),
+                    name: "Two".into(),
+                    urls: vec!["https://d.example".into(), "https://d.example".into()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let (merged, report) = merge_archive(&target, &source);
+
+        assert_eq!(report.updated_groups, 2);
+        assert_eq!(report.new_groups, 1);
+        assert_eq!(report.group_urls, 3);
+        assert_eq!(merged.subscription_groups.len(), 3);
+        assert_eq!(
+            merged.subscription_groups[0].urls,
+            vec!["https://a.example", "https://b.example"]
+        );
+        assert_eq!(
+            merged.subscription_groups[0].name, "One",
+            "an existing group keeps its name"
+        );
+        assert!(merged.subscription_groups[0].last_change > 0);
+        assert_eq!(
+            merged.subscription_groups[1].urls,
+            vec!["https://c.example"]
+        );
+        assert_eq!(merged.subscription_groups[2].id, "g2");
+    }
+
+    #[test]
+    fn merge_prompt_loads_another_archive_and_is_undoable() {
+        let dir =
+            std::env::temp_dir().join(format!("grayjay-export-tui-{}-merge", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target_path = dir.join("target.zip");
+        let source_path = dir.join("source.zip");
+        explorer_with_subscriptions()
+            .archive
+            .save(&target_path)
+            .unwrap();
+        ExportArchive {
+            subscriptions: vec!["https://new.example/@four".into()],
+            ..Default::default()
+        }
+        .save(&source_path)
+        .unwrap();
+
+        let mut explorer = explorer_with_subscriptions();
+        explorer.path = target_path;
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::MergeInput);
+        for c in source_path.to_string_lossy().chars() {
+            explorer
+                .handle_key_event(KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()))
+                .unwrap();
+        }
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert_eq!(explorer.archive.subscriptions.len(), 4);
+        assert!(explorer.dirty);
+        assert!(
+            explorer.status.contains("Merged 1 subscriptions"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.subscriptions.len(), 3);
+        assert!(!explorer.dirty);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn explorer_with_history(ages_in_days: &[i64]) -> Explorer {
