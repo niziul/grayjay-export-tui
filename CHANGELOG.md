@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   header. Encrypted and legacy backups are rejected with a clear error.
 - `/` filters the current tab incrementally; each tab keeps its own query and
   the list title shows `matching/total`.
+- `u` undoes the last 20 archive changes, including deletes. Saving or reloading
+  clears the undo history.
 
 ### Changed
 
