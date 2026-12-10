@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 - `o` cycles archive / ascending / descending order per tab, and `d` removes
   duplicate URLs from Subscriptions, Groups, or History after confirmation
   (undoable).
+- `p` on History opens a prune menu: delete entries older than N days or keep
+  only the newest N. The confirmation shows how many entries will go, and `u`
+  undoes it.
 
 ### Changed
 
