@@ -89,6 +89,7 @@ enum InputMode {
     PruneMenu,
     PruneInput,
     MergeInput,
+    SaveAsInput,
     Help,
     ConfigMenu,
 }
@@ -337,6 +338,7 @@ pub struct Explorer {
     prune: Option<PruneState>,
     prune_selected: usize,
     merge_buffer: String,
+    save_as_buffer: String,
     /// Recent pre-change snapshots, oldest first.
     undo: VecDeque<UndoStep>,
     theme_name: ThemeName,
@@ -370,6 +372,7 @@ impl Explorer {
             prune: None,
             prune_selected: 0,
             merge_buffer: String::new(),
+            save_as_buffer: String::new(),
             undo: VecDeque::new(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
@@ -1473,6 +1476,79 @@ impl Explorer {
                     ));
                 } else {
                     self.set_status(format!("Saved to {}", self.path.display()));
+                }
+            }
+            Err(e) => {
+                self.set_status(format!("Save failed: {e}"));
+                self.send(Action::Error(format!("Save failed: {e}")));
+            }
+        }
+    }
+
+    fn open_save_as_prompt(&mut self) {
+        self.save_as_buffer = self.path.display().to_string();
+        self.set_mode(InputMode::SaveAsInput);
+        self.set_status("Save as: edit the path, Enter save, Ctrl-U clear, Esc cancel.");
+    }
+
+    fn handle_save_as_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.save_as_buffer.clear();
+                self.set_mode(InputMode::Normal);
+                self.set_status("Save as cancelled.");
+            }
+            KeyCode::Backspace => {
+                self.save_as_buffer.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.save_as_buffer.clear();
+            }
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.apply_save_as(true);
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.save_as_buffer.push(c);
+            }
+            KeyCode::Enter => self.apply_save_as(false),
+            _ => {}
+        }
+    }
+
+    fn apply_save_as(&mut self, force: bool) {
+        let raw = self.save_as_buffer.trim().to_string();
+        if raw.is_empty() {
+            self.set_status("Type a path to save to first.");
+            return;
+        }
+        let path = expand_tilde(&raw);
+        let unparsed = self.archive.unparsed_count();
+        if unparsed > 0 && !force {
+            self.set_status(format!(
+                "{unparsed} unparsed item(s) kept as-is; press Ctrl-S to save anyway or Esc to cancel."
+            ));
+            return;
+        }
+        let previous = self.path.clone();
+        match self.archive.save(&path) {
+            Ok(()) => {
+                self.path = path.clone();
+                self.dirty = false;
+                self.undo.clear();
+                self.save_as_buffer.clear();
+                self.set_mode(InputMode::Normal);
+                let preserved = if unparsed > 0 {
+                    " (unparsed data preserved verbatim)"
+                } else {
+                    ""
+                };
+                if path == previous {
+                    self.set_status(format!("Saved to {}{preserved}", path.display()));
+                } else {
+                    self.set_status(format!(
+                        "Saved to {}{preserved}; now editing this file.",
+                        path.display()
+                    ));
                 }
             }
             Err(e) => {
@@ -2689,8 +2765,8 @@ impl Explorer {
             row("R", "rebuild video/channel caches and drop orphans"),
             row("p", "plugin settings (Plugins) or prune menu (History)"),
             row(
-                "s / Ctrl-S / r",
-                "save / save with unparsed data / reload (confirms if dirty)",
+                "s / S / Ctrl-S / r",
+                "save / save as / save with unparsed data / reload (confirms if dirty)",
             ),
             row("c", "config menu (theme and property editors)"),
             row("t", "cycle color theme"),
@@ -3025,36 +3101,66 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
-    fn draw_merge_input(&self, f: &mut Frame, area: Rect) {
+    fn draw_path_prompt(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        title: &str,
+        prompt: &str,
+        buffer: &str,
+        hint: &str,
+    ) {
         let theme = self.theme();
         let popup = centered_rect(74, 22, area);
         f.render_widget(Clear, popup);
         let lines = vec![
             Line::from(Span::styled(
-                "Merge subscriptions, playlists, and groups from:",
+                prompt.to_string(),
                 Style::default().fg(theme.title),
             )),
             Line::from(""),
             Line::from(vec![
                 Span::raw("> "),
-                Span::styled(self.merge_buffer.clone(), Style::default().fg(theme.accent)),
+                Span::styled(buffer.to_string(), Style::default().fg(theme.accent)),
                 Span::styled("▌", Style::default().fg(theme.accent)),
             ]),
             Line::from(""),
             Line::from(Span::styled(
-                "Type a .zip/.ezip path (~ allowed) · Enter merge · Esc cancel",
+                hint.to_string(),
                 Style::default().fg(theme.muted),
             )),
         ];
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(" Merge export ")
+            .title(title.to_string())
             .style(Style::default().bg(theme.popup_bg).fg(theme.text))
             .border_style(Style::default().fg(theme.accent));
         let text = Paragraph::new(lines)
             .block(block)
             .wrap(Wrap { trim: false });
         f.render_widget(text, popup);
+    }
+
+    fn draw_merge_input(&self, f: &mut Frame, area: Rect) {
+        self.draw_path_prompt(
+            f,
+            area,
+            " Merge export ",
+            "Merge subscriptions, playlists, and groups from:",
+            &self.merge_buffer,
+            "Type a .zip/.ezip path (~ allowed) · Enter merge · Esc cancel",
+        );
+    }
+
+    fn draw_save_as_input(&self, f: &mut Frame, area: Rect) {
+        self.draw_path_prompt(
+            f,
+            area,
+            " Save as ",
+            "Write the archive to:",
+            &self.save_as_buffer,
+            "Type a .zip/.ezip path (~ allowed) · Enter save · Ctrl-U clear · Esc cancel",
+        );
     }
 
     fn draw_filter(&self, f: &mut Frame, area: Rect) {
@@ -3367,6 +3473,10 @@ impl Component for Explorer {
                 self.handle_merge_key(key);
                 return Ok(None);
             }
+            InputMode::SaveAsInput => {
+                self.handle_save_as_key(key);
+                return Ok(None);
+            }
             InputMode::PropertyList => {
                 self.handle_property_list_key(key);
                 return Ok(None);
@@ -3469,6 +3579,7 @@ impl Component for Explorer {
                 }
             }
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => self.save(true),
+            KeyCode::Char('S') => self.open_save_as_prompt(),
             KeyCode::Char('s') => self.save(false),
             KeyCode::Char('r') => {
                 if self.dirty {
@@ -3693,7 +3804,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · R caches · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · R caches · s save · S save as · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -3729,6 +3840,7 @@ impl Component for Explorer {
             InputMode::PruneMenu => self.draw_prune_menu(frame, area),
             InputMode::PruneInput => self.draw_prune_input(frame, area),
             InputMode::MergeInput => self.draw_merge_input(frame, area),
+            InputMode::SaveAsInput => self.draw_save_as_input(frame, area),
             InputMode::Help => self.draw_help(frame, area),
             InputMode::ConfigMenu => self.draw_config_menu(frame, area),
             InputMode::Normal => {}
@@ -4624,6 +4736,112 @@ mod tests {
             explorer.status
         );
         assert_eq!(explorer.undo.len(), undo_len);
+    }
+
+    #[test]
+    fn save_as_writes_a_new_path_and_updates_the_session() {
+        let dir =
+            std::env::temp_dir().join(format!("grayjay-export-tui-{}-save-as", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source_path = dir.join("source.zip");
+        let target_path = dir.join("target.zip");
+        explorer_with_subscriptions()
+            .archive
+            .save(&source_path)
+            .unwrap();
+
+        let mut explorer = explorer_with_subscriptions();
+        explorer.path = source_path.clone();
+        explorer.push_undo();
+        explorer
+            .archive
+            .subscriptions
+            .push("https://new.example/@four".into());
+        explorer.dirty = true;
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::SaveAsInput);
+        assert_eq!(explorer.save_as_buffer, source_path.display().to_string());
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+            .unwrap();
+        assert!(explorer.save_as_buffer.is_empty());
+        for c in target_path.to_string_lossy().chars() {
+            explorer
+                .handle_key_event(KeyEvent::new(KeyCode::Char(c), KeyModifiers::empty()))
+                .unwrap();
+        }
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert_eq!(explorer.path, target_path);
+        assert!(!explorer.dirty);
+        assert!(explorer.undo.is_empty(), "save discards undo history");
+        assert!(source_path.exists(), "the original file is left alone");
+        let saved = ExportArchive::load(&target_path).unwrap();
+        assert_eq!(saved.subscriptions.len(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_blocks_unparsed_data_until_forced() {
+        let dir = std::env::temp_dir().join(format!(
+            "grayjay-export-tui-{}-save-as-unparsed",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target_path = dir.join("blocked.zip");
+
+        let mut explorer = explorer_with_subscriptions();
+        explorer
+            .archive
+            .unparsed_entries
+            .insert("stores/FutureStore".into(), b"not json".to_vec());
+        explorer.save_as_buffer = target_path.display().to_string();
+
+        explorer.apply_save_as(false);
+        assert!(!target_path.exists());
+        assert!(
+            explorer.status.contains("Ctrl-S"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer.apply_save_as(true);
+        assert!(target_path.exists());
+        assert_eq!(explorer.path, target_path);
+        assert!(!explorer.dirty);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_as_cancels_with_esc() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::SaveAsInput);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert!(explorer.save_as_buffer.is_empty());
+        assert!(
+            explorer.status.contains("cancelled"),
+            "status: {}",
+            explorer.status
+        );
     }
 
     fn explorer_with_history(ages_in_days: &[i64]) -> Explorer {
