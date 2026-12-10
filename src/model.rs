@@ -1,9 +1,9 @@
-use color_eyre::eyre::{Context, Result};
+use color_eyre::eyre::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +30,10 @@ pub struct ExportArchive {
     pub unparsed_subscription_groups: Vec<String>,
     /// Human-readable problems found while loading, for the status bar.
     pub load_warnings: Vec<String>,
+    /// Header bytes of an unencrypted `.ezip` auto-backup, if the archive was
+    /// read from one. Written back in front of the zip so saving preserves the
+    /// format Grayjay produced.
+    pub source_prefix: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -239,11 +243,18 @@ pub struct CachedChannel {
 impl ExportArchive {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
-        let file =
+        let mut file =
             File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+        let (offset, prefix) =
+            ezip_header(&mut file).with_context(|| format!("failed to read {}", path.display()))?;
+        file.seek(SeekFrom::Start(offset))
+            .with_context(|| format!("failed to seek in {}", path.display()))?;
         let mut zip = zip::ZipArchive::new(file).context("failed to read zip archive")?;
 
-        let mut archive = ExportArchive::default();
+        let mut archive = ExportArchive {
+            source_prefix: prefix,
+            ..ExportArchive::default()
+        };
         let mut warnings: Vec<String> = Vec::new();
 
         for i in 0..zip.len() {
@@ -366,6 +377,31 @@ impl ExportArchive {
     }
 
     fn write_zip(&self, path: &Path) -> Result<()> {
+        if self.source_prefix.is_empty() {
+            return self.write_zip_body(path);
+        }
+
+        // A `.ezip` is an 8-byte header followed by a normal zip. Zip offsets
+        // are relative to the start of the zip, so build the body separately
+        // and prepend the header instead of seeking past it.
+        let body = sibling_path(path, ".body");
+        let result = self.write_zip_body(&body).and_then(|()| {
+            let mut out = File::create(path)
+                .with_context(|| format!("failed to create {}", path.display()))?;
+            out.write_all(&self.source_prefix)?;
+            let mut body_file =
+                File::open(&body).with_context(|| format!("failed to open {}", body.display()))?;
+            std::io::copy(&mut body_file, &mut out)
+                .with_context(|| format!("failed to write {}", path.display()))?;
+            out.sync_all()
+                .with_context(|| format!("failed to flush {}", path.display()))?;
+            Ok(())
+        });
+        let _ = std::fs::remove_file(&body);
+        result
+    }
+
+    fn write_zip_body(&self, path: &Path) -> Result<()> {
         let file =
             File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
         let mut zip = zip::ZipWriter::new(file);
@@ -503,6 +539,53 @@ fn write_raw_entry(
     zip.start_file(name, options)?;
     zip.write_all(bytes)?;
     Ok(())
+}
+
+/// Magic bytes at the start of every Grayjay automatic backup.
+const EZIP_MAGIC: [u8; 4] = [0x11, 0x22, 0x33, 0x44];
+/// Marker that distinguishes the current `.ezip` header from legacy encrypted ones.
+const EZIP_MARKER: &[u8; 2] = b"GJ";
+/// Current `.ezip` format version.
+const EZIP_VERSION: u8 = 1;
+/// Header flag set when the automatic backup is encrypted.
+const EZIP_FLAG_ENCRYPTED: u8 = 0x01;
+
+/// Read the start of an archive and return the offset where the zip payload
+/// begins, plus any `.ezip` header that should be preserved on save.
+///
+/// Plain `.zip` exports start with `PK` and have no prefix. Current `.ezip`
+/// backups use an 8-byte header; legacy headers were encrypted and cannot be
+/// opened without Grayjay's password handling.
+fn ezip_header(file: &mut File) -> Result<(u64, Vec<u8>)> {
+    let mut header = [0u8; 8];
+    let read = file.read(&mut header)?;
+    let header = &header[..read];
+
+    if header.starts_with(b"PK") {
+        return Ok((0, Vec::new()));
+    }
+    if header.len() >= 4 && &header[..4] == EZIP_MAGIC.as_slice() {
+        if header.len() < 8 {
+            bail!("truncated .ezip header");
+        }
+        if &header[4..6] != EZIP_MARKER.as_slice() {
+            bail!(
+                "legacy encrypted .ezip backups are not supported; export an unencrypted backup from Grayjay"
+            );
+        }
+        let version = header[6];
+        if version != EZIP_VERSION {
+            bail!("unsupported .ezip format version {version}; expected {EZIP_VERSION}");
+        }
+        if header[7] & EZIP_FLAG_ENCRYPTED != 0 {
+            bail!(
+                "encrypted .ezip backups are not supported; export an unencrypted backup from Grayjay"
+            );
+        }
+        return Ok((8, header.to_vec()));
+    }
+
+    bail!("not a Grayjay export zip or .ezip backup")
 }
 
 /// Sibling path with a suffix appended, e.g. `archive.zip` -> `archive.zip.tmp`.
@@ -688,6 +771,97 @@ mod tests {
         write_fixture(&path, &fixture_entries());
         let archive = ExportArchive::load(&path).unwrap();
         (path, archive)
+    }
+
+    fn zip_bytes(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, bytes) in entries {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn ezip_bytes(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut bytes = [0x11, 0x22, 0x33, 0x44, b'G', b'J', 1, 0].to_vec();
+        bytes.extend(zip_bytes(entries));
+        bytes
+    }
+
+    #[test]
+    fn loads_unencrypted_ezip_backups() {
+        let dir = ScratchDir::new("loads-ezip");
+        let path = dir.file("GrayjayBackup.ezip");
+        std::fs::write(&path, ezip_bytes(&fixture_entries())).unwrap();
+
+        let archive = ExportArchive::load(&path).unwrap();
+
+        assert_eq!(archive.export_info.unwrap().version, "1");
+        assert_eq!(archive.subscriptions, vec!["https://youtube.com/@a"]);
+        assert_eq!(
+            archive.source_prefix,
+            [0x11, 0x22, 0x33, 0x44, b'G', b'J', 1, 0]
+        );
+    }
+
+    #[test]
+    fn save_preserves_the_ezip_header() {
+        let dir = ScratchDir::new("save-keeps-ezip");
+        let path = dir.file("GrayjayBackup.ezip");
+        std::fs::write(&path, ezip_bytes(&fixture_entries())).unwrap();
+        let archive = ExportArchive::load(&path).unwrap();
+
+        archive.save(&path).unwrap();
+
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(
+            &saved[..8],
+            [0x11, 0x22, 0x33, 0x44, b'G', b'J', 1, 0],
+            "the auto-backup header must survive a save"
+        );
+        assert_eq!(
+            ExportArchive::load(&path).unwrap().subscriptions,
+            vec!["https://youtube.com/@a"]
+        );
+        assert!(!dir.file("GrayjayBackup.ezip.tmp.body").exists());
+    }
+
+    #[test]
+    fn refuses_encrypted_ezip_backups() {
+        let dir = ScratchDir::new("refuses-encrypted-ezip");
+        let path = dir.file("encrypted.ezip");
+        std::fs::write(&path, [0x11, 0x22, 0x33, 0x44, b'G', b'J', 1, 0x01]).unwrap();
+
+        let error = ExportArchive::load(&path).unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(
+            message.contains("encrypted .ezip"),
+            "unexpected error: {message}"
+        );
+    }
+
+    #[test]
+    fn refuses_unsupported_ezip_versions_and_legacy_headers() {
+        let dir = ScratchDir::new("refuses-bad-ezip");
+        let versioned = dir.file("future.ezip");
+        std::fs::write(&versioned, [0x11, 0x22, 0x33, 0x44, b'G', b'J', 2, 0x00]).unwrap();
+        let error = format!("{:#}", ExportArchive::load(&versioned).unwrap_err());
+        assert!(error.contains("version 2"), "unexpected error: {error}");
+
+        let legacy = dir.file("legacy.ezip");
+        std::fs::write(&legacy, [0x11, 0x22, 0x33, 0x44, 1, 0, 0, 0]).unwrap();
+        let error = format!("{:#}", ExportArchive::load(&legacy).unwrap_err());
+        assert!(
+            error.contains("legacy encrypted"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]
