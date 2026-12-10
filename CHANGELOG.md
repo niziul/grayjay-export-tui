@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format follows
   the list title shows `matching/total`.
 - `u` undoes the last 20 archive changes, including deletes. Saving or reloading
   clears the undo history.
+- `o` cycles archive / ascending / descending order per tab, and `d` removes
+  duplicate URLs from Subscriptions, Groups, or History after confirmation
+  (undoable).
 
 ### Changed
 
