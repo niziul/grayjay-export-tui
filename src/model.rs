@@ -1,5 +1,5 @@
 use color_eyre::eyre::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -21,6 +21,15 @@ pub struct ExportArchive {
     pub cache_channels: Vec<CachedChannel>,
     /// Entries not explicitly modeled, preserved on save.
     pub extra_entries: BTreeMap<String, Vec<u8>>,
+    /// Modeled entries that failed to parse, kept verbatim so a save cannot
+    /// destroy them. The typed field stays at its default value.
+    pub unparsed_entries: BTreeMap<String, Vec<u8>>,
+    /// History reconstruction strings that did not parse, kept verbatim.
+    pub unparsed_history: Vec<String>,
+    /// Subscription-group JSON strings that did not parse, kept verbatim.
+    pub unparsed_subscription_groups: Vec<String>,
+    /// Human-readable problems found while loading, for the status bar.
+    pub load_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,6 +244,7 @@ impl ExportArchive {
         let mut zip = zip::ZipArchive::new(file).context("failed to read zip archive")?;
 
         let mut archive = ExportArchive::default();
+        let mut warnings: Vec<String> = Vec::new();
 
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
@@ -248,45 +258,76 @@ impl ExportArchive {
                 .with_context(|| format!("failed to read entry {name}"))?;
             let buf = String::from_utf8_lossy(&bytes).to_string();
 
+            // Parse a modeled entry, or keep its bytes and record why not.
+            macro_rules! parsed {
+                () => {
+                    parse_or_keep(
+                        &name,
+                        &buf,
+                        &bytes,
+                        &mut archive.unparsed_entries,
+                        &mut warnings,
+                    )
+                };
+            }
+
             match name.as_str() {
-                "exportInfo" => archive.export_info = serde_json::from_str(&buf).ok(),
-                "settings" => archive.settings = serde_json::from_str(&buf).ok(),
-                "stores/Subscriptions" => {
-                    archive.subscriptions = serde_json::from_str(&buf).unwrap_or_default()
-                }
-                "stores/Playlists" => {
-                    archive.playlists = serde_json::from_str(&buf).unwrap_or_default()
-                }
-                "stores/Watch_later" => {
-                    archive.watch_later = serde_json::from_str(&buf).unwrap_or_default()
-                }
+                "exportInfo" => archive.export_info = parsed!(),
+                "settings" => archive.settings = parsed!(),
+                "stores/Subscriptions" => archive.subscriptions = parsed!().unwrap_or_default(),
+                "stores/Playlists" => archive.playlists = parsed!().unwrap_or_default(),
+                "stores/Watch_later" => archive.watch_later = parsed!().unwrap_or_default(),
                 "stores/subscription_groups" => {
-                    let raw: Vec<String> = serde_json::from_str(&buf).unwrap_or_default();
-                    archive.subscription_groups = raw
-                        .iter()
-                        .filter_map(|s| serde_json::from_str(s).ok())
-                        .collect();
+                    let raw_groups: Option<Vec<String>> = parsed!();
+                    if let Some(raw_groups) = raw_groups {
+                        let mut malformed = 0;
+                        for raw_group in raw_groups {
+                            match serde_json::from_str::<SubscriptionGroup>(&raw_group) {
+                                Ok(group) => archive.subscription_groups.push(group),
+                                Err(_) => {
+                                    malformed += 1;
+                                    archive.unparsed_subscription_groups.push(raw_group);
+                                }
+                            }
+                        }
+                        if malformed > 0 {
+                            warnings.push(format!(
+                                "stores/subscription_groups: {malformed} malformed group(s) kept as-is"
+                            ));
+                        }
+                    }
                 }
                 "stores/history" => {
-                    let raw: Vec<String> = serde_json::from_str(&buf).unwrap_or_default();
-                    archive.history = raw.iter().filter_map(|s| HistoryEntry::parse(s)).collect();
+                    let raw_rows: Option<Vec<String>> = parsed!();
+                    if let Some(raw_rows) = raw_rows {
+                        let mut malformed = 0;
+                        for raw_row in raw_rows {
+                            match HistoryEntry::parse(&raw_row) {
+                                Some(entry) => archive.history.push(entry),
+                                None => {
+                                    malformed += 1;
+                                    archive.unparsed_history.push(raw_row);
+                                }
+                            }
+                        }
+                        if malformed > 0 {
+                            warnings.push(format!(
+                                "stores/history: {malformed} malformed row(s) kept as-is"
+                            ));
+                        }
+                    }
                 }
-                "plugins" => archive.plugins = serde_json::from_str(&buf).unwrap_or_default(),
-                "plugin_settings" => {
-                    archive.plugin_settings = serde_json::from_str(&buf).unwrap_or_default()
-                }
-                "cache_videos" => {
-                    archive.cache_videos = serde_json::from_str(&buf).unwrap_or_default()
-                }
-                "cache_channels" => {
-                    archive.cache_channels = serde_json::from_str(&buf).unwrap_or_default()
-                }
+                "plugins" => archive.plugins = parsed!().unwrap_or_default(),
+                "plugin_settings" => archive.plugin_settings = parsed!().unwrap_or_default(),
+                "cache_videos" => archive.cache_videos = parsed!().unwrap_or_default(),
+                "cache_channels" => archive.cache_channels = parsed!().unwrap_or_default(),
                 _ => {
                     archive.extra_entries.insert(name, bytes);
                 }
             }
         }
 
+        archive.load_warnings = warnings;
         Ok(archive)
     }
 
@@ -331,58 +372,96 @@ impl ExportArchive {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
 
-        // Preserve unknown entries
+        // Preserve unknown entries byte for byte.
         for (name, bytes) in &self.extra_entries {
-            zip.start_file(name, options)?;
-            zip.write_all(bytes)?;
+            write_raw_entry(&mut zip, name, bytes, options)?;
         }
 
-        if let Some(info) = &self.export_info {
+        // Preserve modeled entries that failed to parse. Writing them raw also
+        // means the typed sections below must not emit a second copy.
+        for (name, bytes) in &self.unparsed_entries {
+            write_raw_entry(&mut zip, name, bytes, options)?;
+        }
+        let unparsed = |name: &str| self.unparsed_entries.contains_key(name);
+
+        if !unparsed("exportInfo")
+            && let Some(info) = &self.export_info
+        {
             zip.start_file("exportInfo", options)?;
             zip.write_all(serde_json::to_string(info)?.as_bytes())?;
         }
-        if let Some(settings) = &self.settings {
+        if !unparsed("settings")
+            && let Some(settings) = &self.settings
+        {
             zip.start_file("settings", options)?;
             zip.write_all(serde_json::to_string(settings)?.as_bytes())?;
         }
 
-        zip.start_file("stores/Subscriptions", options)?;
-        zip.write_all(serde_json::to_string(&self.subscriptions)?.as_bytes())?;
+        if !unparsed("stores/Subscriptions") {
+            zip.start_file("stores/Subscriptions", options)?;
+            zip.write_all(serde_json::to_string(&self.subscriptions)?.as_bytes())?;
+        }
 
-        zip.start_file("stores/Playlists", options)?;
-        zip.write_all(serde_json::to_string(&self.playlists)?.as_bytes())?;
+        if !unparsed("stores/Playlists") {
+            zip.start_file("stores/Playlists", options)?;
+            zip.write_all(serde_json::to_string(&self.playlists)?.as_bytes())?;
+        }
 
-        zip.start_file("stores/Watch_later", options)?;
-        zip.write_all(serde_json::to_string(&self.watch_later)?.as_bytes())?;
+        if !unparsed("stores/Watch_later") {
+            zip.start_file("stores/Watch_later", options)?;
+            zip.write_all(serde_json::to_string(&self.watch_later)?.as_bytes())?;
+        }
 
-        let groups: Vec<String> = self
-            .subscription_groups
-            .iter()
-            .map(|g| serde_json::to_string(g).unwrap_or_else(|_| "{}".to_string()))
-            .collect();
-        zip.start_file("stores/subscription_groups", options)?;
-        zip.write_all(serde_json::to_string(&groups)?.as_bytes())?;
+        if !unparsed("stores/subscription_groups") {
+            let mut groups: Vec<String> = self
+                .subscription_groups
+                .iter()
+                .map(|g| serde_json::to_string(g).unwrap_or_else(|_| "{}".to_string()))
+                .collect();
+            groups.extend(self.unparsed_subscription_groups.iter().cloned());
+            zip.start_file("stores/subscription_groups", options)?;
+            zip.write_all(serde_json::to_string(&groups)?.as_bytes())?;
+        }
 
-        let history: Vec<String> = self.history.iter().map(|h| h.to_raw()).collect();
-        zip.start_file("stores/history", options)?;
-        zip.write_all(serde_json::to_string(&history)?.as_bytes())?;
+        if !unparsed("stores/history") {
+            let mut history: Vec<String> = self.history.iter().map(|h| h.to_raw()).collect();
+            history.extend(self.unparsed_history.iter().cloned());
+            zip.start_file("stores/history", options)?;
+            zip.write_all(serde_json::to_string(&history)?.as_bytes())?;
+        }
 
-        zip.start_file("plugins", options)?;
-        zip.write_all(serde_json::to_string(&self.plugins)?.as_bytes())?;
+        if !unparsed("plugins") {
+            zip.start_file("plugins", options)?;
+            zip.write_all(serde_json::to_string(&self.plugins)?.as_bytes())?;
+        }
 
-        zip.start_file("plugin_settings", options)?;
-        zip.write_all(serde_json::to_string(&self.plugin_settings)?.as_bytes())?;
+        if !unparsed("plugin_settings") {
+            zip.start_file("plugin_settings", options)?;
+            zip.write_all(serde_json::to_string(&self.plugin_settings)?.as_bytes())?;
+        }
 
-        zip.start_file("cache_videos", options)?;
-        zip.write_all(serde_json::to_string(&self.cache_videos)?.as_bytes())?;
+        if !unparsed("cache_videos") {
+            zip.start_file("cache_videos", options)?;
+            zip.write_all(serde_json::to_string(&self.cache_videos)?.as_bytes())?;
+        }
 
-        zip.start_file("cache_channels", options)?;
-        zip.write_all(serde_json::to_string(&self.cache_channels)?.as_bytes())?;
+        if !unparsed("cache_channels") {
+            zip.start_file("cache_channels", options)?;
+            zip.write_all(serde_json::to_string(&self.cache_channels)?.as_bytes())?;
+        }
 
         let file = zip.finish()?;
         file.sync_all()
             .with_context(|| format!("failed to flush {}", path.display()))?;
         Ok(())
+    }
+
+    /// Number of entries/rows that were kept verbatim because they failed to
+    /// parse. Saves preserve them, but the UI asks for confirmation first.
+    pub fn unparsed_count(&self) -> usize {
+        self.unparsed_entries.len()
+            + self.unparsed_history.len()
+            + self.unparsed_subscription_groups.len()
     }
 
     pub fn ensure_settings(&mut self) -> &mut Settings {
@@ -391,6 +470,39 @@ impl ExportArchive {
         }
         self.settings.as_mut().unwrap()
     }
+}
+
+/// Parse a modeled entry, or keep its original bytes when parsing fails.
+///
+/// Parsing is lossy only for entries that succeed; anything we cannot
+/// understand is written back untouched on the next save.
+fn parse_or_keep<T: DeserializeOwned>(
+    name: &str,
+    text: &str,
+    bytes: &[u8],
+    unparsed: &mut BTreeMap<String, Vec<u8>>,
+    warnings: &mut Vec<String>,
+) -> Option<T> {
+    match serde_json::from_str(text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            unparsed.insert(name.to_string(), bytes.to_vec());
+            warnings.push(format!("{name}: kept as-is (parse error: {error})"));
+            None
+        }
+    }
+}
+
+/// Write a preserved entry without interpreting it.
+fn write_raw_entry(
+    zip: &mut zip::ZipWriter<File>,
+    name: &str,
+    bytes: &[u8],
+    options: zip::write::SimpleFileOptions,
+) -> Result<()> {
+    zip.start_file(name, options)?;
+    zip.write_all(bytes)?;
+    Ok(())
 }
 
 /// Sibling path with a suffix appended, e.g. `archive.zip` -> `archive.zip.tmp`.
@@ -782,5 +894,105 @@ mod tests {
             HistoryEntry::parse("https://example|||not-a-date|||1|||x"),
             None
         );
+    }
+
+    /// One malformed whole entry, one malformed whole store, and one bad row
+    /// in each of the two reconstruction-style stores.
+    fn malformed_entries() -> Vec<(&'static str, Vec<u8>)> {
+        let group = serde_json::json!({
+            "id": "group-ok",
+            "name": "Okay",
+            "urls": [],
+            "lastChange": 0,
+            "creationTime": 0,
+        });
+        vec![
+            ("settings", br#"{"didFirstStart": tru"#.to_vec()),
+            (
+                "stores/Subscriptions",
+                br#"["https://example.com/unterminated"#.to_vec(),
+            ),
+            (
+                "stores/history",
+                serde_json::to_vec(&vec![
+                    "https://youtube.com/watch?v=ok|||1700000000|||1|||Fine".to_string(),
+                    "https://youtube.com/watch?v=bad|||not-a-date|||1|||Broken".to_string(),
+                ])
+                .unwrap(),
+            ),
+            (
+                "stores/subscription_groups",
+                serde_json::to_vec(&vec![
+                    serde_json::to_string(&group).unwrap(),
+                    "not-json".to_string(),
+                ])
+                .unwrap(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn load_reports_unparsed_entries_without_dropping_them() {
+        let dir = ScratchDir::new("load-unparsed");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &malformed_entries());
+
+        let archive = ExportArchive::load(&path).unwrap();
+
+        assert_eq!(archive.unparsed_count(), 4);
+        assert!(archive.unparsed_entries.contains_key("settings"));
+        assert!(
+            archive
+                .unparsed_entries
+                .contains_key("stores/Subscriptions")
+        );
+        assert!(archive.settings.is_none());
+        assert!(archive.subscriptions.is_empty());
+        assert_eq!(archive.history.len(), 1);
+        assert_eq!(archive.unparsed_history.len(), 1);
+        assert_eq!(archive.subscription_groups.len(), 1);
+        assert_eq!(archive.unparsed_subscription_groups.len(), 1);
+        assert!(
+            archive
+                .load_warnings
+                .iter()
+                .any(|warning| warning.contains("settings")),
+            "warnings: {:?}",
+            archive.load_warnings
+        );
+    }
+
+    #[test]
+    fn save_preserves_unparsed_entries_and_rows_verbatim() {
+        let dir = ScratchDir::new("save-preserves-unparsed");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &malformed_entries());
+        let archive = ExportArchive::load(&path).unwrap();
+
+        archive.save(&path).unwrap();
+
+        assert_eq!(read_entry(&path, "settings"), br#"{"didFirstStart": tru"#);
+        assert_eq!(
+            read_entry(&path, "stores/Subscriptions"),
+            br#"["https://example.com/unterminated"#
+        );
+
+        let history: Vec<String> =
+            serde_json::from_slice(&read_entry(&path, "stores/history")).unwrap();
+        assert!(
+            history
+                .iter()
+                .any(|row| row == "https://youtube.com/watch?v=bad|||not-a-date|||1|||Broken")
+        );
+
+        let groups: Vec<String> =
+            serde_json::from_slice(&read_entry(&path, "stores/subscription_groups")).unwrap();
+        assert!(groups.iter().any(|group| group == "not-json"));
+
+        let reloaded = ExportArchive::load(&path).unwrap();
+        assert_eq!(reloaded.unparsed_count(), 4);
+        assert!(reloaded.unparsed_entries.contains_key("settings"));
+        assert_eq!(reloaded.history.len(), 1);
+        assert_eq!(reloaded.unparsed_history.len(), 1);
     }
 }
