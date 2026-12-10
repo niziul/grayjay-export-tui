@@ -89,6 +89,7 @@ Normal mode:
 | `u` | Undo the last change (last 20 edits; cleared by save or reload) |
 | `o` | Cycle the current tab's sort order: archive, ascending, descending |
 | `d` | Remove duplicate URLs on Subscriptions, Groups, or History (asks first) |
+| `m` | Merge subscriptions, playlists, and groups from another export |
 | `Enter` | Edit the selected item; on Groups, open the group editor |
 | `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
 | `c` | Config menu (theme, settings editors, paths) |
