@@ -46,7 +46,7 @@ grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
 
 | Argument | Description |
 | --- | --- |
-| `PATH` | Path to the export zip. Defaults to `export_2026-11-20_1531.zip`. |
+| `PATH` | Path to the export zip or an unencrypted `.ezip` auto-backup. Defaults to `export_2026-11-20_1531.zip`. |
 | `-t`, `--tick-rate <FLOAT>` | Event tick rate in ticks per second. Default `4.0`. |
 | `-F`, `--frame-rate <FLOAT>` | Render frame rate in frames per second. Default `30.0`. |
 | `-h`, `--help` | Print help. |
@@ -54,6 +54,11 @@ grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
 
 `-V` also prints where configuration and data are read from, which is handy
 when a setting seems to be ignored.
+
+`PATH` can be a normal Grayjay export zip or an unencrypted `.ezip` automatic
+backup. Encrypted backups, legacy encrypted headers, and unsupported `.ezip`
+versions are rejected with an explanation instead of being parsed as garbage.
+Saving an opened `.ezip` preserves its 8-byte header.
 
 ### Saving
 

@@ -2,7 +2,7 @@
 
 ## Verification
 - CI (`.github/workflows/ci.yml`) uses the **nightly** toolchain; there is no `rust-toolchain` file.
-- Tests: `cargo test --locked --all-features --workspace` (42 tests in `src/config.rs`, `src/theme.rs`, `src/model.rs`, `src/components/explorer.rs`); focused: `cargo test <test_name>`.
+- Tests: `cargo test --locked --all-features --workspace` (46 tests in `src/config.rs`, `src/theme.rs`, `src/model.rs`, `src/components/explorer.rs`); focused: `cargo test <test_name>`.
 - Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
 - Baseline is clean: `fmt --check`, `clippy -D warnings`, tests and docs all pass on nightly. Run the four commands above before committing.
 
@@ -20,4 +20,5 @@
 ## Archive I/O
 - `src/model.rs` `ExportArchive::load/save` map fixed zip entry names; unmodeled entries are preserved via `extra_entries`. `history` and `stores/subscription_groups` are JSON string arrays holding serialized JSON, parsed a second time.
 - Entries that fail to parse are kept in `unparsed_entries` and re-emitted byte-for-byte; bad history/group rows stay in `unparsed_history` / `unparsed_subscription_groups`. `load_warnings` drives the status bar, and the Explorer blocks `s` until `Ctrl-S` confirms a save.
+- `.ezip` auto-backups are an 8-byte header (`11 22 33 44`, `GJ`, version `1`, flags with `0x01` = encrypted) followed by a normal zip. `ezip_header()` skips it on load and stores it in `source_prefix` so `save` writes it back; encrypted and legacy headers fail before the zip is parsed.
 - Explorer's `s` saves to the CLI path. `ExportArchive::save` stages the new zip in `<path>.tmp`, copies the old file to `<path>.bak`, then renames the staged file into place, so a failed write cannot truncate the export. `r` reloads from disk and discards unsaved edits, and both reload and quit show a `ConfirmDiscard` modal when `dirty`.

@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
 - The status bar and Overview report archive entries that could not be parsed;
   `Ctrl-S` confirms a save while they are present.
 - Quitting and reloading ask for confirmation when there are unsaved changes.
+- Unencrypted `.ezip` auto-backups open directly, and saving one preserves its
+  header. Encrypted and legacy backups are rejected with a clear error.
 
 ### Changed
 
