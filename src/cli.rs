@@ -12,7 +12,7 @@ use crate::config::{get_config_dir, get_data_dir};
     about = "View, add, and edit Grayjay export archives"
 )]
 pub struct Cli {
-    /// Path to the export zip file
+    /// Path to the export zip or an unencrypted .ezip auto-backup
     #[arg(value_name = "PATH", default_value = "export_2026-11-20_1531.zip")]
     pub path: PathBuf,
 
