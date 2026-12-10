@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 - `p` on History opens a prune menu: delete entries older than N days or keep
   only the newest N. The confirmation shows how many entries will go, and `u`
   undoes it.
+- `m` merges subscriptions, playlists, and subscription groups from another
+  `.zip`/`.ezip` export, skipping URLs and playlists already present. Groups
+  match by id (or name when the id is empty), and the merge is undoable.
 
 ### Changed
 

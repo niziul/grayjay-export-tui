@@ -48,7 +48,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 8 | `feat/undo` | Snapshot stack (20), `u` restores, cleared by save/reload | [x] |
 | 9 | `feat/sort-dedupe` | Sort keys per tab; dedupe URLs via confirm modal (undoable) | [x] |
 | 10 | `feat/history-prune` | Delete older than N days / keep last N, through the confirm modal | [x] |
-| 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [ ] |
+| 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [x] |
 | 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [ ] |
 | 13 | `feat/save-as` | `S` writes to a new path and updates the session path | [ ] |
 | 14 | `feat/mouse-paste` | Enable wheel scroll + bracketed paste; drop dead-code expectations | [ ] |
