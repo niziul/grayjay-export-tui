@@ -93,7 +93,7 @@ Normal mode:
 | `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
 | `c` | Config menu (theme, settings editors, paths) |
 | `t` | Cycle color theme |
-| `p` | Edit the selected plugin's settings (Plugins tab) |
+| `p` | Edit plugin settings (Plugins) or open the prune menu (History) |
 | `?` / `F1` | Help |
 | `q` / `Ctrl-C` | Quit (confirms unsaved changes) |
 | `Ctrl-Z` | Suspend |
