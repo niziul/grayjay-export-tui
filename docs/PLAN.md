@@ -55,6 +55,8 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [ ] |
 | 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [ ] |
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [ ] |
+| 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [ ] |
+| 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
 features (8 → 9, 10), atomic save before save-as (3 → 13), and safety before
@@ -223,6 +225,35 @@ the coverage instead of replacing the existing section-specific behavior.
 - Definition of done: existing explicit-path usage remains backward compatible,
   and no-path startup is deterministic and documented.
 
+### 17 · `fix/external-change-guard`
+
+- Record the loaded archive's disk identity; do not rely on modification time
+  alone.
+- Before saving to the current path, detect whether the file changed since it
+  was loaded or last saved.
+- If it changed, preserve in-memory edits and offer reload or explicit
+  overwrite. Never silently discard either side's changes.
+- Recheck immediately before replacement, and define behavior for Save As,
+  missing/replaced files, and read errors.
+- Tests: unchanged save; externally modified/replaced archive; reload and
+  explicit overwrite with dirty state; missing file and read errors.
+- Update the README's save-safety description and add a changelog entry.
+- Definition of done: same-path save cannot quietly overwrite a changed
+  archive.
+
+### 18 · `feat/command-palette`
+
+- Add a searchable palette for existing actions; reuse their current handlers.
+- Show only actions valid for the section, selection, and active modal.
+- Support fuzzy filtering, keyboard navigation, execution, and cancellation;
+  preserve the current view and selection when dismissed.
+- Keep current keybindings and the help overlay.
+- Tests: matching, context-sensitive availability, dispatch, empty results,
+  and cancel without changing archive state; manually verify narrow terminals
+  and modal states.
+- Update README keybindings and add a changelog entry.
+- Definition of done: palette actions invoke the same behavior as shortcuts.
+
 ## Per-PR routine
 
 ```sh
@@ -239,7 +270,7 @@ gh pr create --fill --base master
 gh pr merge --rebase --delete-branch
 ```
 
-UI PRs (5, 7, 9, 14, 15) also attach a 120×30 tmux capture and render tests in
+UI PRs (5, 7, 9, 14, 15, 18) also attach a 120×30 tmux capture and render tests in
 `explorer.rs`'s test module. PR bodies use **What / Why / How tested /
 Screenshots / Changelog / Didn't touch**.
 
