@@ -60,7 +60,8 @@ when a setting seems to be ignored.
 `s` writes the archive back to the path it was opened from. The write is atomic:
 the new archive is staged in a `.tmp` file and swapped in, and the previous
 archive is kept next to it as `.bak`. A failed write leaves the original file
-untouched. `r` reloads from disk and discards unsaved edits.
+untouched. `r` reloads from disk and discards unsaved edits. Quitting and
+reloading both ask for confirmation when there are unsaved changes.
 
 Entries and history rows that cannot be parsed are kept byte-for-byte instead of
 being dropped. The status bar and Overview report how many were skipped, and `s`
@@ -85,7 +86,7 @@ Normal mode:
 | `t` | Cycle color theme |
 | `p` | Edit the selected plugin's settings (Plugins tab) |
 | `?` / `F1` | Help |
-| `q` / `Ctrl-C` | Quit |
+| `q` / `Ctrl-C` | Quit (confirms unsaved changes) |
 | `Ctrl-Z` | Suspend |
 
 Sections: Overview, Settings, Subscriptions, Groups, History, Playlists,

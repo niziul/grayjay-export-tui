@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - Saves are atomic and keep the previous archive as `<name>.bak`.
 - The status bar and Overview report archive entries that could not be parsed;
   `Ctrl-S` confirms a save while they are present.
+- Quitting and reloading ask for confirmation when there are unsaved changes.
 
 ### Changed
 
