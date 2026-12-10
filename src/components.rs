@@ -32,6 +32,7 @@ pub trait Component {
         let action = match event {
             Some(Event::Key(key_event)) => self.handle_key_event(key_event)?,
             Some(Event::Mouse(mouse_event)) => self.handle_mouse_event(mouse_event)?,
+            Some(Event::Paste(text)) => self.handle_paste_event(text)?,
             _ => None,
         };
         Ok(action)
@@ -42,6 +43,10 @@ pub trait Component {
     }
     fn handle_mouse_event(&mut self, mouse: MouseEvent) -> color_eyre::Result<Option<Action>> {
         let _ = mouse;
+        Ok(None)
+    }
+    fn handle_paste_event(&mut self, text: String) -> color_eyre::Result<Option<Action>> {
+        let _ = text;
         Ok(None)
     }
     fn update(&mut self, action: Action) -> color_eyre::Result<Option<Action>> {

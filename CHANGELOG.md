@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Mouse-wheel scrolling for list/detail panes and scrollable modals; bracketed
+  paste for text editors, filters, and path prompts with control-character
+  filtering.
 - Saves are atomic and keep the previous archive as `<name>.bak`.
 - The status bar and Overview report archive entries that could not be parsed;
   `Ctrl-S` confirms a save while they are present.

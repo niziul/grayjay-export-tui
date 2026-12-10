@@ -15,7 +15,8 @@ front, edits it in memory, and writes it back in place.
 - Edit archive settings and per-plugin settings in a shared property editor.
 - Four built-in themes plus Omarchy palettes, with live switching.
 - Keybindings and styles configurable through JSON, JSON5, YAML, TOML, or INI.
-- Mouse-free: every action has a key, and `?` lists them.
+- Keyboard-first: every action has a key, and `?` lists them. Mouse-wheel
+  scrolling and bracketed paste are also supported.
 
 ## Screenshots
 
@@ -81,6 +82,7 @@ Normal mode:
 | --- | --- |
 | `h` / `l`, `←` / `→`, `Tab` / `Shift-Tab` | Switch section |
 | `j` / `k` | Move selection |
+| Mouse wheel | Scroll the pane under the pointer; over lists, move selection |
 | `/` | Incremental filter on the current tab (`Esc` clears, `Enter` keeps it) |
 | `↑` / `↓` | Scroll the detail pane |
 | `PgUp` / `PgDn` | Move selection by 10 |
@@ -105,7 +107,9 @@ Sections: Overview, Settings, Subscriptions, Groups, History, Playlists,
 Plugins, Videos, Channels.
 
 Modals handle their own keys, so configured keybindings only apply in Normal
-mode:
+mode. Bracketed paste inserts text into the active editor, filter, or path
+prompt; multiline text is kept only in multiline editors, and control
+characters are discarded:
 
 | Key | Action |
 | --- | --- |

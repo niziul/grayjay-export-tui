@@ -2,7 +2,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     prelude::*,
@@ -92,6 +92,18 @@ enum InputMode {
     SaveAsInput,
     Help,
     ConfigMenu,
+}
+
+#[derive(Default, Clone, Copy)]
+struct MouseRegions {
+    overview: Option<Rect>,
+    list: Option<Rect>,
+    detail: Option<Rect>,
+    help: Option<Rect>,
+    property_list: Option<Rect>,
+    property_detail: Option<Rect>,
+    group_list: Option<Rect>,
+    group_detail: Option<Rect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,6 +335,7 @@ pub struct Explorer {
     tab_index: usize,
     list_state: ListState,
     detail_scroll: u16,
+    mouse_regions: MouseRegions,
     mode: InputMode,
     edit: Option<EditState>,
     status: String,
@@ -359,6 +372,7 @@ impl Explorer {
             tab_index: 0,
             list_state,
             detail_scroll: 0,
+            mouse_regions: MouseRegions::default(),
             mode: InputMode::Normal,
             edit: None,
             status: "Loaded. ←/→ tabs, ↑/↓ select, a add, e edit, x delete, s save, q quit".into(),
@@ -2754,6 +2768,7 @@ impl Explorer {
             heading("GLOBAL"),
             row("h/l, ←/→, Tab", "switch section"),
             row("j/k, ↑/↓", "move selection / scroll detail"),
+            row("Mouse wheel", "scroll the pane under the pointer"),
             row("/", "incremental filter on the current tab"),
             row("a / e / x", "add / edit / delete item"),
             row("u", "undo the last change (last 20 edits)"),
@@ -2782,6 +2797,7 @@ impl Explorer {
             heading("MODALS"),
             row("Enter", "confirm / next field / single-line save"),
             row("Ctrl-S", "save multiline and JSON editors"),
+            row("Paste", "insert text into the active text field"),
             row("Esc", "cancel edit or close overlay"),
             row("y / n", "confirm or cancel delete"),
             Line::from(""),
@@ -2850,7 +2866,7 @@ impl Explorer {
         }
     }
 
-    fn draw_help(&self, frame: &mut Frame, area: Rect) {
+    fn draw_help(&mut self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
         let popup = centered_rect(80, 70, area);
         frame.render_widget(Clear, popup);
@@ -2861,6 +2877,7 @@ impl Explorer {
             .title(" Help ")
             .title_bottom(Line::from(" Esc close · j/k scroll ").right_aligned());
         let inner = block.inner(popup);
+        self.mouse_regions.help = Some(inner);
         frame.render_widget(block, popup);
         let help = Paragraph::new(self.help_text())
             .wrap(Wrap { trim: false })
@@ -3182,7 +3199,7 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
-    fn draw_property_editor(&self, frame: &mut Frame, area: Rect) {
+    fn draw_property_editor(&mut self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
         let Some(pstate) = &self.prop_editor else {
             return;
@@ -3210,6 +3227,8 @@ impl Explorer {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(chunks[0]);
+        self.mouse_regions.property_list = Some(body[0]);
+        self.mouse_regions.property_detail = Some(body[1]);
 
         let keys = pstate.keys(&self.archive);
         let items: Vec<ListItem> = keys
@@ -3303,7 +3322,7 @@ impl Explorer {
         frame.render_widget(help_p, chunks[1]);
     }
 
-    fn draw_group_editor(&self, frame: &mut Frame, area: Rect) {
+    fn draw_group_editor(&mut self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
         let Some(ge) = &self.group_editor else {
             return;
@@ -3331,6 +3350,8 @@ impl Explorer {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
             .split(chunks[0]);
+        self.mouse_regions.group_list = Some(body[0]);
+        self.mouse_regions.group_detail = Some(body[1]);
 
         let mut items: Vec<ListItem> = vec![
             ListItem::new(format!("Name: {}", g.name)),
@@ -3381,6 +3402,138 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    fn handle_paste(&mut self, text: &str) {
+        match self.mode {
+            InputMode::Editing => {
+                let multiline = self.edit.as_ref().is_some_and(|edit| {
+                    matches!(
+                        edit.kind,
+                        EditKind::Playlist | EditKind::VideoJson | EditKind::ChannelJson
+                    )
+                });
+                let Some(paste) = sanitize_paste(text, multiline, false) else {
+                    self.set_status("Paste was not inserted: this field accepts one line.");
+                    return;
+                };
+                if let Some(edit) = &mut self.edit {
+                    edit.buffer.push_str(&paste);
+                }
+            }
+            InputMode::Filter => {
+                if let Some(paste) = sanitize_paste(text, true, true) {
+                    self.filters[self.tab_index].push_str(&paste);
+                    self.reset_list();
+                }
+            }
+            InputMode::MergeInput => {
+                if let Some(paste) = sanitize_paste(text, false, false) {
+                    self.merge_buffer.push_str(&paste);
+                } else {
+                    self.set_status("Paste one archive path at a time.");
+                }
+            }
+            InputMode::SaveAsInput => {
+                if let Some(paste) = sanitize_paste(text, false, false) {
+                    self.save_as_buffer.push_str(&paste);
+                } else {
+                    self.set_status("Paste one save path at a time.");
+                }
+            }
+            InputMode::PruneInput => {
+                if let Some(prune) = &mut self.prune {
+                    prune
+                        .buffer
+                        .extend(text.chars().filter(char::is_ascii_digit));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_mouse_wheel(&mut self, mouse: MouseEvent) {
+        let down = match mouse.kind {
+            MouseEventKind::ScrollUp => false,
+            MouseEventKind::ScrollDown => true,
+            _ => return,
+        };
+        let position = Position::new(mouse.column, mouse.row);
+        let inside = |region: Option<Rect>| region.is_some_and(|area| area.contains(position));
+
+        match self.mode {
+            InputMode::Normal => {
+                if inside(self.mouse_regions.list) {
+                    if down {
+                        self.move_down();
+                    } else {
+                        self.move_up();
+                    }
+                } else if inside(self.mouse_regions.detail) || inside(self.mouse_regions.overview) {
+                    self.detail_scroll = scroll_offset(self.detail_scroll, down, 1);
+                }
+            }
+            InputMode::Help if inside(self.mouse_regions.help) => {
+                self.help_scroll = scroll_offset(self.help_scroll, down, 1);
+            }
+            InputMode::PropertyList => {
+                if inside(self.mouse_regions.property_list) {
+                    if down {
+                        self.prop_move_down();
+                    } else {
+                        self.prop_move_up();
+                    }
+                } else if inside(self.mouse_regions.property_detail)
+                    && let Some(state) = &mut self.prop_editor
+                {
+                    state.detail_scroll = scroll_offset(state.detail_scroll, down, 1);
+                }
+            }
+            InputMode::GroupEditor => {
+                if inside(self.mouse_regions.group_list) {
+                    if down {
+                        self.group_move_down();
+                    } else {
+                        self.group_move_up();
+                    }
+                } else if inside(self.mouse_regions.group_detail)
+                    && let Some(state) = &mut self.group_editor
+                {
+                    state.detail_scroll = scroll_offset(state.detail_scroll, down, 1);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn scroll_offset(offset: u16, down: bool, amount: u16) -> u16 {
+    if down {
+        offset.saturating_add(amount)
+    } else {
+        offset.saturating_sub(amount)
+    }
+}
+
+/// Paste only printable text, preserving line breaks only in multiline fields.
+/// CRLF and lone CR are normalized; tabs become two spaces in multiline input.
+fn sanitize_paste(text: &str, multiline: bool, flatten_newlines: bool) -> Option<String> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if !multiline && !flatten_newlines && normalized.contains('\n') {
+        return None;
+    }
+    let mut output = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        match ch {
+            '\n' if flatten_newlines => output.push(' '),
+            '\n' if multiline => output.push('\n'),
+            '\t' if multiline => output.push_str("  "),
+            c if c.is_control() => {}
+            c => output.push(c),
+        }
+    }
+    Some(output)
+}
+
 impl Component for Explorer {
     fn register_action_handler(&mut self, tx: UnboundedSender<Action>) -> color_eyre::Result<()> {
         self.command_tx = Some(tx);
@@ -3400,6 +3553,14 @@ impl Component for Explorer {
     fn handle_events(&mut self, event: Option<Event>) -> color_eyre::Result<Option<Action>> {
         match event {
             Some(Event::Key(key)) => self.handle_key_event(key),
+            Some(Event::Mouse(mouse)) => {
+                self.handle_mouse_wheel(mouse);
+                Ok(None)
+            }
+            Some(Event::Paste(text)) => {
+                self.handle_paste(&text);
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }
@@ -3601,6 +3762,7 @@ impl Component for Explorer {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> color_eyre::Result<()> {
+        self.mouse_regions = MouseRegions::default();
         let theme = self.theme();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -3638,15 +3800,19 @@ impl Component for Explorer {
         frame.render_widget(tabs, chunks[0]);
 
         if self.current_tab() == Tab::Overview {
+            self.mouse_regions.overview = Some(chunks[2]);
             let p = Paragraph::new(self.overview_text())
                 .block(Block::default().borders(Borders::ALL).title(" Overview "))
-                .wrap(Wrap { trim: false });
+                .wrap(Wrap { trim: false })
+                .scroll((self.detail_scroll, 0));
             frame.render_widget(p, chunks[2]);
         } else {
             let body = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
                 .split(chunks[2]);
+            self.mouse_regions.list = Some(body[0]);
+            self.mouse_regions.detail = Some(body[1]);
 
             let items: Vec<ListItem> = match self.current_tab() {
                 Tab::Settings => {
@@ -4270,6 +4436,95 @@ mod tests {
         };
         explorer.reset_list();
         explorer
+    }
+
+    fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        }
+    }
+
+    #[test]
+    fn paste_sanitization_preserves_text_but_drops_terminal_controls() {
+        assert_eq!(
+            sanitize_paste("alpha\r\n\tbeta\u{1b}", true, false),
+            Some("alpha\n  beta".into())
+        );
+        assert_eq!(sanitize_paste("one\ntwo", false, false), None);
+        assert_eq!(
+            sanitize_paste("one\r\ntwo", true, true),
+            Some("one two".into())
+        );
+    }
+
+    #[test]
+    fn paste_routes_to_filter_and_multiline_editor_only() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.mode = InputMode::Filter;
+        explorer.handle_paste("two\nthree\u{1b}");
+        assert_eq!(explorer.filters[explorer.tab_index], "two three");
+
+        explorer.mode = InputMode::Editing;
+        explorer.edit = Some(EditState {
+            kind: EditKind::VideoJson,
+            buffer: String::new(),
+            is_new: false,
+            temp: Vec::new(),
+            index: None,
+            aux: None,
+            prompt: "Video JSON".into(),
+        });
+        explorer.handle_paste("{\r\n\t\"title\": \"hello\"\u{1b}\r\n}");
+        assert_eq!(
+            explorer.edit.as_ref().unwrap().buffer,
+            "{\n  \"title\": \"hello\"\n}"
+        );
+    }
+
+    #[test]
+    fn path_prompts_reject_multiline_paste() {
+        let mut explorer = Explorer {
+            mode: InputMode::SaveAsInput,
+            save_as_buffer: "existing.zip".into(),
+            ..Default::default()
+        };
+        explorer.handle_paste("first.zip\nsecond.zip");
+        assert_eq!(explorer.save_as_buffer, "existing.zip");
+        assert!(explorer.status.contains("one save path"));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_only_the_pane_under_pointer() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.mouse_regions.list = Some(Rect::new(10, 5, 30, 20));
+        explorer.mouse_regions.detail = Some(Rect::new(40, 5, 30, 20));
+
+        explorer.handle_mouse_wheel(mouse_event(MouseEventKind::ScrollDown, 20, 10));
+        assert_eq!(explorer.list_state.selected(), Some(1));
+
+        explorer.handle_mouse_wheel(mouse_event(MouseEventKind::ScrollDown, 50, 10));
+        assert_eq!(explorer.detail_scroll, 1);
+        assert_eq!(explorer.list_state.selected(), Some(1));
+
+        explorer.handle_mouse_wheel(mouse_event(MouseEventKind::ScrollDown, 80, 10));
+        assert_eq!(explorer.detail_scroll, 1);
+        assert_eq!(explorer.list_state.selected(), Some(1));
+    }
+
+    #[test]
+    fn mouse_wheel_over_modal_never_scrolls_underlying_list() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.mode = InputMode::Help;
+        explorer.mouse_regions.list = Some(Rect::new(10, 5, 30, 20));
+        explorer.mouse_regions.help = Some(Rect::new(40, 5, 30, 20));
+
+        explorer.handle_mouse_wheel(mouse_event(MouseEventKind::ScrollDown, 20, 10));
+        assert_eq!(explorer.list_state.selected(), Some(0));
+        explorer.handle_mouse_wheel(mouse_event(MouseEventKind::ScrollDown, 50, 10));
+        assert_eq!(explorer.help_scroll, 1);
     }
 
     #[test]

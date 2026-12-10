@@ -60,7 +60,9 @@ impl App {
     pub async fn run(&mut self) -> color_eyre::Result<()> {
         let mut tui = Tui::new()?
             .tick_rate(self.tick_rate)
-            .frame_rate(self.frame_rate);
+            .frame_rate(self.frame_rate)
+            .mouse(true)
+            .paste(true);
         tui.enter()?;
 
         for component in self.components.iter_mut() {

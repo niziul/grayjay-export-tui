@@ -49,6 +49,10 @@ pub struct Tui {
     pub tick_rate: f64,
     pub mouse: bool,
     pub paste: bool,
+    raw_mode_active: bool,
+    alternate_screen_active: bool,
+    mouse_capture_active: bool,
+    bracketed_paste_active: bool,
 }
 
 impl Tui {
@@ -64,6 +68,10 @@ impl Tui {
             tick_rate: 4.0,
             mouse: false,
             paste: false,
+            raw_mode_active: false,
+            alternate_screen_active: false,
+            mouse_capture_active: false,
+            bracketed_paste_active: false,
         })
     }
 
@@ -77,13 +85,11 @@ impl Tui {
         self
     }
 
-    #[expect(dead_code, reason = "wired up by the mouse/paste feature")]
     pub fn mouse(mut self, mouse: bool) -> Self {
         self.mouse = mouse;
         self
     }
 
-    #[expect(dead_code, reason = "wired up by the mouse/paste feature")]
     pub fn paste(mut self, paste: bool) -> Self {
         self.paste = paste;
         self
@@ -165,11 +171,17 @@ impl Tui {
 
     pub fn enter(&mut self) -> color_eyre::Result<()> {
         crossterm::terminal::enable_raw_mode()?;
+        self.raw_mode_active = true;
+        // Mark the screen before executing: if the write partially succeeds,
+        // exit/drop still attempts to restore the primary screen.
+        self.alternate_screen_active = true;
         crossterm::execute!(stdout(), EnterAlternateScreen, cursor::Hide)?;
         if self.mouse {
+            self.mouse_capture_active = true;
             crossterm::execute!(stdout(), EnableMouseCapture)?;
         }
         if self.paste {
+            self.bracketed_paste_active = true;
             crossterm::execute!(stdout(), EnableBracketedPaste)?;
         }
         self.start();
@@ -177,19 +189,43 @@ impl Tui {
     }
 
     pub fn exit(&mut self) -> color_eyre::Result<()> {
-        self.stop()?;
-        if crossterm::terminal::is_raw_mode_enabled()? {
-            self.flush()?;
-            if self.paste {
-                crossterm::execute!(stdout(), DisableBracketedPaste)?;
-            }
-            if self.mouse {
-                crossterm::execute!(stdout(), DisableMouseCapture)?;
-            }
-            crossterm::execute!(stdout(), LeaveAlternateScreen, cursor::Show)?;
-            crossterm::terminal::disable_raw_mode()?;
+        let stop_result = self.stop();
+        let mut first_error = None;
+
+        if self.alternate_screen_active {
+            remember_error(&mut first_error, self.flush());
         }
-        Ok(())
+        if self.bracketed_paste_active {
+            let result = crossterm::execute!(stdout(), DisableBracketedPaste);
+            if result.is_ok() {
+                self.bracketed_paste_active = false;
+            }
+            remember_error(&mut first_error, result);
+        }
+        if self.mouse_capture_active {
+            let result = crossterm::execute!(stdout(), DisableMouseCapture);
+            if result.is_ok() {
+                self.mouse_capture_active = false;
+            }
+            remember_error(&mut first_error, result);
+        }
+        if self.alternate_screen_active {
+            let result = crossterm::execute!(stdout(), LeaveAlternateScreen, cursor::Show);
+            if result.is_ok() {
+                self.alternate_screen_active = false;
+            }
+            remember_error(&mut first_error, result);
+        }
+        if self.raw_mode_active {
+            let result = crossterm::terminal::disable_raw_mode();
+            if result.is_ok() {
+                self.raw_mode_active = false;
+            }
+            remember_error(&mut first_error, result);
+        }
+
+        stop_result?;
+        first_error.map_or(Ok(()), |error| Err(error.into()))
     }
 
     pub fn cancel(&self) {
@@ -230,6 +266,14 @@ impl DerefMut for Tui {
 
 impl Drop for Tui {
     fn drop(&mut self) {
-        self.exit().unwrap();
+        let _ = self.exit();
+    }
+}
+
+fn remember_error(first: &mut Option<std::io::Error>, result: std::io::Result<()>) {
+    if let Err(error) = result
+        && first.is_none()
+    {
+        *first = Some(error);
     }
 }
