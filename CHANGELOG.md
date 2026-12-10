@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
 - `R` rebuilds the video and channel caches, dropping cached entries that no
   history row, playlist URL, subscription, or group URL references anymore
   (undoable).
+- `S` saves to a new path (with `~` expansion), leaves the original file
+  untouched, and keeps editing the new file.
 
 ### Changed
 
