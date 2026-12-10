@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
 - `m` merges subscriptions, playlists, and subscription groups from another
   `.zip`/`.ezip` export, skipping URLs and playlists already present. Groups
   match by id (or name when the id is empty), and the merge is undoable.
+- `R` rebuilds the video and channel caches, dropping cached entries that no
+  history row, playlist URL, subscription, or group URL references anymore
+  (undoable).
 
 ### Changed
 
