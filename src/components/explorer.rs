@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -200,6 +200,33 @@ enum DeleteTarget {
     Item,
     Property,
     GroupUrl,
+    Duplicates,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SortMode {
+    #[default]
+    Archive,
+    Ascending,
+    Descending,
+}
+
+impl SortMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Archive => Self::Ascending,
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Archive,
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Archive => "",
+            Self::Ascending => "↑",
+            Self::Descending => "↓",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +264,8 @@ pub struct Explorer {
     pending_discard: Option<DiscardTarget>,
     /// Incremental filter query per tab; empty means everything is shown.
     filters: [String; Tab::ALL.len()],
+    /// Display order per tab; archive order by default.
+    sort_modes: [SortMode; Tab::ALL.len()],
     /// Recent pre-change snapshots, oldest first.
     undo: VecDeque<UndoStep>,
     theme_name: ThemeName,
@@ -266,6 +295,7 @@ impl Explorer {
             pending_delete: None,
             pending_discard: None,
             filters: Default::default(),
+            sort_modes: Default::default(),
             undo: VecDeque::new(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
@@ -511,12 +541,30 @@ impl Explorer {
     fn visible_indices(&self) -> Vec<usize> {
         let total = self.total_len();
         let needle = self.filter().trim().to_lowercase();
-        if needle.is_empty() {
-            return (0..total).collect();
+        let mut indices: Vec<usize> = if needle.is_empty() {
+            (0..total).collect()
+        } else {
+            (0..total)
+                .filter(|&index| self.item_haystack(index).to_lowercase().contains(&needle))
+                .collect()
+        };
+
+        match self.sort_modes[self.tab_index] {
+            SortMode::Archive => {}
+            mode => {
+                let mut keyed: Vec<(String, usize)> = indices
+                    .into_iter()
+                    .map(|index| (self.item_haystack(index).to_lowercase(), index))
+                    .collect();
+                match mode {
+                    SortMode::Ascending => keyed.sort_by(|a, b| a.0.cmp(&b.0)),
+                    SortMode::Descending => keyed.sort_by(|a, b| b.0.cmp(&a.0)),
+                    SortMode::Archive => {}
+                }
+                indices = keyed.into_iter().map(|(_, index)| index).collect();
+            }
         }
-        (0..total)
-            .filter(|&index| self.item_haystack(index).to_lowercase().contains(&needle))
-            .collect()
+        indices
     }
 
     fn list_len(&self) -> usize {
@@ -578,6 +626,89 @@ impl Explorer {
         let remaining = self.undo.len();
         self.set_status(format!(
             "Undid last change ({remaining} more undo step(s) available)."
+        ));
+    }
+
+    fn cycle_sort(&mut self) {
+        if self.current_tab() == Tab::Overview {
+            self.set_status("Overview has no list to sort.");
+            return;
+        }
+        let previous = self.selected();
+        let mode = self.sort_modes[self.tab_index].next();
+        self.sort_modes[self.tab_index] = mode;
+        self.reset_list();
+        if let Some(index) = previous {
+            self.select_real(index);
+        }
+        self.set_status(match mode {
+            SortMode::Archive => "Sort: archive order.",
+            SortMode::Ascending => "Sort: ascending by label.",
+            SortMode::Descending => "Sort: descending by label.",
+        });
+    }
+
+    /// Duplicate URLs that dedupe would remove on the current tab.
+    fn duplicate_url_count(&self) -> usize {
+        match self.current_tab() {
+            Tab::Subscriptions => duplicate_strings(&self.archive.subscriptions),
+            Tab::History => duplicate_history_urls(&self.archive.history),
+            Tab::Groups => self
+                .archive
+                .subscription_groups
+                .iter()
+                .map(|group| duplicate_strings(&group.urls))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    fn dedupe_urls(&mut self) -> usize {
+        match self.current_tab() {
+            Tab::Subscriptions => dedupe_strings(&mut self.archive.subscriptions),
+            Tab::History => dedupe_history(&mut self.archive.history),
+            Tab::Groups => {
+                let now = now_unix();
+                let mut removed = 0;
+                for group in &mut self.archive.subscription_groups {
+                    let dropped = dedupe_strings(&mut group.urls);
+                    if dropped > 0 {
+                        group.last_change = now;
+                        removed += dropped;
+                    }
+                }
+                removed
+            }
+            _ => 0,
+        }
+    }
+
+    fn start_dedupe(&mut self) {
+        let duplicates = self.duplicate_url_count();
+        if duplicates == 0 {
+            self.set_status("No duplicate URLs on this tab.");
+            return;
+        }
+        self.pending_delete = Some(DeleteTarget::Duplicates);
+        self.set_mode(InputMode::ConfirmDelete);
+        self.set_status(format!("Remove {duplicates} duplicate URL(s)? (y/n)"));
+    }
+
+    fn apply_dedupe(&mut self) {
+        let duplicates = self.duplicate_url_count();
+        self.pending_delete = None;
+        if duplicates == 0 {
+            self.set_mode(InputMode::Normal);
+            self.set_status("No duplicate URLs found.");
+            return;
+        }
+        self.push_undo();
+        let removed = self.dedupe_urls();
+        self.dirty = true;
+        self.reset_list();
+        self.set_mode(InputMode::Normal);
+        self.set_status(format!(
+            "Removed {removed} duplicate URL(s). Press u to undo."
         ));
     }
 
@@ -2172,6 +2303,7 @@ impl Explorer {
             row("/", "incremental filter on the current tab"),
             row("a / e / x", "add / edit / delete item"),
             row("u", "undo the last change (last 20 edits)"),
+            row("o / d", "cycle sort order / remove duplicate URLs"),
             row(
                 "s / Ctrl-S / r",
                 "save / save with unparsed data / reload (confirms if dirty)",
@@ -2682,6 +2814,7 @@ impl Component for Explorer {
                     KeyCode::Char('y') | KeyCode::Char('Y') => match self.pending_delete {
                         Some(DeleteTarget::Property) => self.apply_delete_prop(),
                         Some(DeleteTarget::GroupUrl) => self.apply_delete_group_url(),
+                        Some(DeleteTarget::Duplicates) => self.apply_dedupe(),
                         _ => self.apply_delete(),
                     },
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -2809,6 +2942,8 @@ impl Component for Explorer {
             }
             KeyCode::Char('x') | KeyCode::Delete => self.start_delete(),
             KeyCode::Char('u') => self.undo(),
+            KeyCode::Char('o') => self.cycle_sort(),
+            KeyCode::Char('d') => self.start_dedupe(),
             KeyCode::Char('p') => {
                 if self.current_tab() == Tab::Plugins {
                     self.open_plugin_prop_editor();
@@ -3001,17 +3136,22 @@ impl Component for Explorer {
                     .collect()
             };
 
-            let title = if self.filter_is_active() {
+            let mut title = if self.filter_is_active() {
                 format!(
-                    " {} ({}/{}) · /{} ",
+                    " {} ({}/{}) · /{}",
                     self.current_tab().title(),
                     self.list_len(),
                     self.total_len(),
                     truncate(self.filter(), 24)
                 )
             } else {
-                format!(" {} ({}) ", self.current_tab().title(), self.list_len())
+                format!(" {} ({})", self.current_tab().title(), self.list_len())
             };
+            let sort_marker = self.sort_modes[self.tab_index].marker();
+            if !sort_marker.is_empty() {
+                title.push_str(&format!(" · sort {sort_marker}"));
+            }
+            title.push(' ');
 
             let list = List::new(items)
                 .block(Block::default().borders(Borders::ALL).title(title))
@@ -3037,7 +3177,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · s save · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -3077,6 +3217,36 @@ impl Component for Explorer {
 
         Ok(())
     }
+}
+
+fn duplicate_strings(items: &[String]) -> usize {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|item| !seen.insert(item.trim().to_string()))
+        .count()
+}
+
+fn dedupe_strings(items: &mut Vec<String>) -> usize {
+    let before = items.len();
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.trim().to_string()));
+    before - items.len()
+}
+
+fn duplicate_history_urls(items: &[HistoryEntry]) -> usize {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .filter(|entry| !seen.insert(entry.url.trim().to_string()))
+        .count()
+}
+
+fn dedupe_history(items: &mut Vec<HistoryEntry>) -> usize {
+    let before = items.len();
+    let mut seen = HashSet::new();
+    items.retain(|entry| seen.insert(entry.url.trim().to_string()));
+    before - items.len()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -3472,6 +3642,84 @@ mod tests {
         assert!(explorer.undo.is_empty(), "save discards undo history");
         assert!(!explorer.dirty);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sort_cycles_and_keeps_the_selected_item() {
+        let mut explorer = explorer_with_subscriptions();
+        assert_eq!(explorer.selected(), Some(0));
+
+        explorer.cycle_sort();
+        assert_eq!(explorer.visible_indices(), vec![2, 0, 1]);
+        assert_eq!(explorer.selected(), Some(0), "selection follows the item");
+
+        explorer.cycle_sort();
+        assert_eq!(explorer.visible_indices(), vec![1, 0, 2]);
+
+        explorer.cycle_sort();
+        assert_eq!(explorer.visible_indices(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn dedupe_subscriptions_asks_then_removes_and_undoes() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.archive.subscriptions = vec![
+            "https://a.example".to_string(),
+            "https://b.example".to_string(),
+            "https://a.example".to_string(),
+            " https://b.example ".to_string(),
+        ];
+        explorer.reset_list();
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::ConfirmDelete);
+        assert!(
+            explorer.status.contains("2 duplicate"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(
+            explorer.archive.subscriptions,
+            vec!["https://a.example", "https://b.example"]
+        );
+        assert!(explorer.dirty);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.subscriptions.len(), 4);
+        assert!(!explorer.dirty);
+    }
+
+    #[test]
+    fn dedupe_cleans_urls_inside_groups() {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.tab_index = Tab::ALL.iter().position(|tab| *tab == Tab::Groups).unwrap();
+        explorer.archive.subscription_groups = vec![SubscriptionGroup {
+            name: "Group".into(),
+            urls: vec![
+                "https://a.example".into(),
+                "https://a.example".into(),
+                "https://b.example".into(),
+            ],
+            ..Default::default()
+        }];
+        explorer.reset_list();
+
+        assert_eq!(explorer.duplicate_url_count(), 1);
+        explorer.apply_dedupe();
+
+        assert_eq!(
+            explorer.archive.subscription_groups[0].urls,
+            vec!["https://a.example", "https://b.example"]
+        );
+        assert!(explorer.status.contains("Removed 1"));
     }
 
     #[test]
