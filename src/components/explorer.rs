@@ -16,8 +16,9 @@ use crate::{
     action::Action,
     config::Config,
     model::{
-        ExportArchive, HistoryEntry, SubscriptionGroup, format_plugin_setting_value,
-        format_setting_value, parse_plugin_setting_value, parse_setting_value,
+        CachedChannel, CachedVideo, ExportArchive, HistoryEntry, SubscriptionGroup,
+        format_plugin_setting_value, format_setting_value, parse_plugin_setting_value,
+        parse_setting_value,
     },
     theme::{Theme, ThemeName},
     tui::Event,
@@ -205,6 +206,7 @@ enum DeleteTarget {
     GroupUrl,
     Duplicates,
     HistoryPrune { mode: PruneMode, value: usize },
+    CacheOrphans { videos: usize, channels: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -992,6 +994,100 @@ impl Explorer {
         self.dirty = true;
         self.reset_list();
         self.set_status(format!("{} Press u to undo.", report.summary(&path)));
+    }
+
+    /// Video URLs that the archive still references: history entries and the
+    /// URL lines of each playlist reconstruction string.
+    fn referenced_video_urls(&self) -> HashSet<String> {
+        let mut refs: HashSet<String> = self
+            .archive
+            .history
+            .iter()
+            .map(|entry| entry.url.trim().to_string())
+            .filter(|url| !url.is_empty())
+            .collect();
+        for playlist in &self.archive.playlists {
+            for line in playlist.lines().skip(1) {
+                let url = line.trim();
+                if !url.is_empty() && !url.starts_with("__CACHE:") {
+                    refs.insert(url.to_string());
+                }
+            }
+        }
+        refs
+    }
+
+    /// Channel URLs that the archive still references: subscriptions and
+    /// subscription-group URLs.
+    fn referenced_channel_urls(&self) -> HashSet<String> {
+        self.archive
+            .subscriptions
+            .iter()
+            .chain(
+                self.archive
+                    .subscription_groups
+                    .iter()
+                    .flat_map(|group| group.urls.iter()),
+            )
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty())
+            .collect()
+    }
+
+    /// `(orphan videos, orphan channels)` currently in the caches.
+    fn orphan_cache_counts(&self) -> (usize, usize) {
+        let videos = self.referenced_video_urls();
+        let channels = self.referenced_channel_urls();
+        (
+            self.archive
+                .cache_videos
+                .iter()
+                .filter(|video| !video_is_referenced(video, &videos))
+                .count(),
+            self.archive
+                .cache_channels
+                .iter()
+                .filter(|channel| !channel_is_referenced(channel, &channels))
+                .count(),
+        )
+    }
+
+    fn start_cache_rebuild(&mut self) {
+        let (videos, channels) = self.orphan_cache_counts();
+        if videos == 0 && channels == 0 {
+            self.set_status("Caches already match the archive; nothing to drop.");
+            return;
+        }
+        self.pending_delete = Some(DeleteTarget::CacheOrphans { videos, channels });
+        self.set_mode(InputMode::ConfirmDelete);
+        self.set_status(format!(
+            "Drop {videos} orphan video(s) and {channels} orphan channel(s)? (y/n)"
+        ));
+    }
+
+    fn apply_cache_rebuild(&mut self) {
+        self.pending_delete = None;
+        let (videos_before, channels_before) = self.orphan_cache_counts();
+        if videos_before == 0 && channels_before == 0 {
+            self.set_mode(InputMode::Normal);
+            self.set_status("Caches already match the archive; nothing to drop.");
+            return;
+        }
+        self.push_undo();
+        let video_urls = self.referenced_video_urls();
+        let channel_urls = self.referenced_channel_urls();
+        self.archive
+            .cache_videos
+            .retain(|video| video_is_referenced(video, &video_urls));
+        self.archive
+            .cache_channels
+            .retain(|channel| channel_is_referenced(channel, &channel_urls));
+        self.dirty = true;
+        self.reset_list();
+        self.set_mode(InputMode::Normal);
+        self.set_status(format!(
+            "Rebuilt caches: dropped {videos_before} video(s) and {channels_before} channel(s). Press u to undo."
+        ));
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent) {
@@ -2590,6 +2686,7 @@ impl Explorer {
                 "m",
                 "merge subscriptions, playlists, and groups from another export",
             ),
+            row("R", "rebuild video/channel caches and drop orphans"),
             row("p", "plugin settings (Plugins) or prune menu (History)"),
             row(
                 "s / Ctrl-S / r",
@@ -2805,11 +2902,16 @@ impl Explorer {
         let popup = centered_rect(80, 20, area);
         f.render_widget(Clear, popup);
         let msg = match self.pending_delete {
-            Some(DeleteTarget::Property) => "Delete selected property?\n\n[y] Yes    [n/Esc] No",
-            Some(DeleteTarget::GroupUrl) => {
-                "Remove selected URL from group?\n\n[y] Yes    [n/Esc] No"
+            Some(DeleteTarget::Property) => {
+                "Delete selected property?\n\n[y] Yes    [n/Esc] No".to_string()
             }
-            _ => "Delete selected item?\n\n[y] Yes    [n/Esc] No",
+            Some(DeleteTarget::GroupUrl) => {
+                "Remove selected URL from group?\n\n[y] Yes    [n/Esc] No".to_string()
+            }
+            Some(DeleteTarget::CacheOrphans { videos, channels }) => format!(
+                "Rebuild caches and drop\n{videos} orphan video(s) and {channels} orphan channel(s)?\n\n[y] Yes    [n/Esc] No"
+            ),
+            _ => "Delete selected item?\n\n[y] Yes    [n/Esc] No".to_string(),
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -3211,6 +3313,7 @@ impl Component for Explorer {
                         Some(DeleteTarget::HistoryPrune { mode, value }) => {
                             self.apply_history_prune(mode, value);
                         }
+                        Some(DeleteTarget::CacheOrphans { .. }) => self.apply_cache_rebuild(),
                         _ => self.apply_delete(),
                     },
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -3353,6 +3456,7 @@ impl Component for Explorer {
             KeyCode::Char('o') => self.cycle_sort(),
             KeyCode::Char('d') => self.start_dedupe(),
             KeyCode::Char('m') => self.open_merge_prompt(),
+            KeyCode::Char('R') => self.start_cache_rebuild(),
             KeyCode::Char('p') => {
                 if self.current_tab() == Tab::Plugins {
                     self.open_plugin_prop_editor();
@@ -3589,7 +3693,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · R caches · s save · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -3632,6 +3736,24 @@ impl Component for Explorer {
 
         Ok(())
     }
+}
+
+fn video_is_referenced(video: &CachedVideo, referenced: &HashSet<String>) -> bool {
+    [video.url.as_deref(), video.share_url.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|url| referenced.contains(url.trim()))
+}
+
+fn channel_is_referenced(channel: &CachedChannel, referenced: &HashSet<String>) -> bool {
+    channel
+        .url
+        .as_deref()
+        .is_some_and(|url| referenced.contains(url.trim()))
+        || channel
+            .url_alternatives
+            .iter()
+            .any(|alt| referenced.contains(alt.trim()))
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
@@ -4386,6 +4508,122 @@ mod tests {
         assert!(!explorer.dirty);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn explorer_with_caches() -> Explorer {
+        let mut explorer = explorer_with_subscriptions();
+        explorer.archive.subscriptions = vec![
+            "https://youtube.com/@one".into(),
+            "https://youtube.com/@alt-sub".into(),
+        ];
+        explorer.archive.subscription_groups = vec![SubscriptionGroup {
+            name: "Group".into(),
+            urls: vec!["https://group.example/@kept".into()],
+            ..Default::default()
+        }];
+        explorer.archive.history = vec![HistoryEntry {
+            url: "https://video.example/watch-keep".into(),
+            title: "Keep".into(),
+            datetime: now_unix(),
+            position: 0,
+        }];
+        explorer.archive.playlists = vec![
+            "My list:::playlist-1\nhttps://video.example/playlist-keep\nhttps://video.example/watch-keep\n"
+                .into(),
+        ];
+        explorer.archive.cache_videos = vec![
+            CachedVideo {
+                url: Some("https://video.example/watch-keep".into()),
+                ..Default::default()
+            },
+            CachedVideo {
+                url: Some("https://video.example/playlist-keep".into()),
+                ..Default::default()
+            },
+            CachedVideo {
+                url: Some("https://video.example/orphan".into()),
+                ..Default::default()
+            },
+        ];
+        explorer.archive.cache_channels = vec![
+            CachedChannel {
+                url: Some("https://youtube.com/@one".into()),
+                ..Default::default()
+            },
+            CachedChannel {
+                url: Some("https://group.example/@kept".into()),
+                ..Default::default()
+            },
+            CachedChannel {
+                url: Some("https://alt.example/chan".into()),
+                url_alternatives: vec!["https://youtube.com/@alt-sub".into()],
+                ..Default::default()
+            },
+            CachedChannel {
+                url: Some("https://orphan.example/@gone".into()),
+                ..Default::default()
+            },
+        ];
+        explorer.reset_list();
+        explorer
+    }
+
+    #[test]
+    fn cache_rebuild_drops_only_orphans_and_is_undoable() {
+        let mut explorer = explorer_with_caches();
+        assert_eq!(explorer.orphan_cache_counts(), (1, 1));
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::ConfirmDelete);
+        assert!(
+            explorer
+                .status
+                .contains("1 orphan video(s) and 1 orphan channel(s)"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert_eq!(explorer.archive.cache_videos.len(), 2);
+        assert_eq!(explorer.archive.cache_channels.len(), 3);
+        assert!(explorer.dirty);
+        assert!(
+            explorer
+                .status
+                .contains("dropped 1 video(s) and 1 channel(s)"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.cache_videos.len(), 3);
+        assert_eq!(explorer.archive.cache_channels.len(), 4);
+        assert!(!explorer.dirty);
+    }
+
+    #[test]
+    fn cache_rebuild_is_a_no_op_for_clean_caches() {
+        let mut explorer = explorer_with_caches();
+        explorer.apply_cache_rebuild();
+        let undo_len = explorer.undo.len();
+
+        explorer.start_cache_rebuild();
+
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert!(
+            explorer.status.contains("nothing to drop"),
+            "status: {}",
+            explorer.status
+        );
+        assert_eq!(explorer.undo.len(), undo_len);
     }
 
     fn explorer_with_history(ages_in_days: &[i64]) -> Explorer {
