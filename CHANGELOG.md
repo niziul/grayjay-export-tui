@@ -9,11 +9,18 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Saves are atomic and keep the previous archive as `<name>.bak`.
+- The status bar and Overview report archive entries that could not be parsed;
+  `Ctrl-S` confirms a save while they are present.
 
 ### Changed
 
 - Panic reports now come from color-eyre alone; the release-only human-panic
   dump file was removed.
+
+### Fixed
+
+- Archive entries and history rows that fail to parse are preserved verbatim
+  instead of being silently dropped on load and save.
 
 ## [0.1.0] - 2026-12-09
 

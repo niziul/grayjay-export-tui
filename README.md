@@ -62,6 +62,11 @@ the new archive is staged in a `.tmp` file and swapped in, and the previous
 archive is kept next to it as `.bak`. A failed write leaves the original file
 untouched. `r` reloads from disk and discards unsaved edits.
 
+Entries and history rows that cannot be parsed are kept byte-for-byte instead of
+being dropped. The status bar and Overview report how many were skipped, and `s`
+stays blocked until you confirm with `Ctrl-S`; the skipped data is still written
+back verbatim.
+
 ## Keybindings
 
 Normal mode:
@@ -75,7 +80,7 @@ Normal mode:
 | `g` / `G`, `Home` / `End` | Jump to first / last item |
 | `a` / `e` / `x` (`Delete`) | Add / edit / delete the selected item |
 | `Enter` | Edit the selected item; on Groups, open the group editor |
-| `s` / `r` | Save the zip / reload from disk |
+| `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
 | `c` | Config menu (theme, settings editors, paths) |
 | `t` | Cycle color theme |
 | `p` | Edit the selected plugin's settings (Plugins tab) |

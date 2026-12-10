@@ -36,7 +36,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
 | 3 | `fix/atomic-save` | Temp file + rename, `.bak` rotation, restore on error | [x] |
-| 4 | `fix/preserve-unparsed` | Never drop entries/history rows that fail to parse; warn and block save | [ ] |
+| 4 | `fix/preserve-unparsed` | Never drop entries/history rows that fail to parse; warn and block save | [x] |
 | 5 | `fix/unsaved-guard` | Confirm before quit and before reload when `dirty` | [ ] |
 
 ### Features → v0.2.0
