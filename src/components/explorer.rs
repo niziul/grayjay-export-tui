@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -207,6 +208,16 @@ enum DiscardTarget {
     Reload,
 }
 
+/// One reversible step: the archive and dirty flag before a change.
+#[derive(Debug)]
+struct UndoStep {
+    archive: ExportArchive,
+    dirty: bool,
+}
+
+/// At most this many edits can be undone.
+const UNDO_LIMIT: usize = 20;
+
 #[derive(Default)]
 pub struct Explorer {
     command_tx: Option<UnboundedSender<Action>>,
@@ -226,6 +237,8 @@ pub struct Explorer {
     pending_discard: Option<DiscardTarget>,
     /// Incremental filter query per tab; empty means everything is shown.
     filters: [String; Tab::ALL.len()],
+    /// Recent pre-change snapshots, oldest first.
+    undo: VecDeque<UndoStep>,
     theme_name: ThemeName,
     help_scroll: u16,
     config_menu_selected: usize,
@@ -253,6 +266,7 @@ impl Explorer {
             pending_delete: None,
             pending_discard: None,
             filters: Default::default(),
+            undo: VecDeque::new(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
             config_menu_selected: 0,
@@ -532,6 +546,39 @@ impl Explorer {
     fn clear_filter(&mut self) {
         self.filters[self.tab_index].clear();
         self.reset_list();
+    }
+
+    fn push_undo(&mut self) {
+        self.record_undo(UndoStep {
+            archive: self.archive.clone(),
+            dirty: self.dirty,
+        });
+    }
+
+    fn record_undo(&mut self, step: UndoStep) {
+        if self.undo.len() == UNDO_LIMIT {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(step);
+    }
+
+    fn undo(&mut self) {
+        let Some(step) = self.undo.pop_back() else {
+            self.set_status("Nothing to undo.");
+            return;
+        };
+        self.archive = step.archive;
+        self.dirty = step.dirty;
+        self.reset_list();
+        self.prop_editor = None;
+        self.group_editor = None;
+        self.pending_delete = None;
+        self.pending_discard = None;
+        self.set_mode(InputMode::Normal);
+        let remaining = self.undo.len();
+        self.set_status(format!(
+            "Undid last change ({remaining} more undo step(s) available)."
+        ));
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent) {
@@ -834,6 +881,9 @@ impl Explorer {
             self.pending_delete = None;
             return;
         };
+        if self.current_tab() != Tab::Overview {
+            self.push_undo();
+        }
         match self.current_tab() {
             Tab::Overview => {}
             Tab::Settings => {
@@ -906,6 +956,7 @@ impl Explorer {
         match self.archive.save(&self.path) {
             Ok(()) => {
                 self.dirty = false;
+                self.undo.clear();
                 if unparsed > 0 {
                     self.set_status(format!(
                         "Saved to {} (unparsed data preserved verbatim)",
@@ -950,6 +1001,7 @@ impl Explorer {
             Ok(a) => {
                 self.archive = a;
                 self.dirty = false;
+                self.undo.clear();
                 self.reset_list();
                 self.prop_editor = None;
                 self.group_editor = None;
@@ -1093,22 +1145,35 @@ impl Explorer {
     }
 
     fn apply_delete_group_url(&mut self) {
-        if let Some(ge) = &mut self.group_editor
-            && ge.selected >= 4
+        let target = self.group_editor.as_ref().and_then(|ge| {
+            (ge.selected >= 4).then_some((ge.group_index, ge.selected.saturating_sub(4)))
+        });
+        if let Some((group_index, url_idx)) = target
+            && self
+                .archive
+                .subscription_groups
+                .get(group_index)
+                .is_some_and(|g| url_idx < g.urls.len())
         {
-            let url_idx = ge.selected.saturating_sub(4);
-            if let Some(g) = self.archive.subscription_groups.get_mut(ge.group_index)
-                && url_idx < g.urls.len()
-            {
+            self.push_undo();
+            if let Some(g) = self.archive.subscription_groups.get_mut(group_index) {
                 g.urls.remove(url_idx);
                 g.last_change = now_unix();
-                self.dirty = true;
-                let len = 4 + g.urls.len();
-                if ge.selected >= len && len > 0 {
-                    ge.selected = len - 1;
-                }
-                self.set_status("URL removed from group.");
             }
+            self.dirty = true;
+            let len = self
+                .archive
+                .subscription_groups
+                .get(group_index)
+                .map(|g| 4 + g.urls.len())
+                .unwrap_or(4);
+            if let Some(ge) = &mut self.group_editor
+                && ge.selected >= len
+                && len > 0
+            {
+                ge.selected = len - 1;
+            }
+            self.set_status("URL removed from group.");
         }
         self.pending_delete = None;
         self.set_mode(InputMode::GroupEditor);
@@ -1301,43 +1366,53 @@ impl Explorer {
     }
 
     fn apply_delete_prop(&mut self) {
-        if let Some(p) = &mut self.prop_editor {
-            let keys = match &p.target {
-                PropTarget::GlobalSettings => self
-                    .archive
-                    .settings
-                    .as_ref()
-                    .map(|s| s.to_property_map().keys().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-                PropTarget::PluginSettings(id) => self
-                    .archive
-                    .plugin_settings
-                    .get(id)
-                    .map(|m| m.keys().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            };
-            if let Some(key) = keys.get(p.selected).cloned() {
-                match &p.target {
-                    PropTarget::GlobalSettings => {
-                        if let Some(s) = self.archive.settings.as_mut() {
-                            s.remove_property(&key);
-                        }
-                    }
-                    PropTarget::PluginSettings(id) => {
-                        if let Some(m) = self.archive.plugin_settings.get_mut(id) {
-                            m.remove(&key);
-                        }
+        let Some((target, selected)) = self
+            .prop_editor
+            .as_ref()
+            .map(|p| (p.target.clone(), p.selected))
+        else {
+            self.pending_delete = None;
+            self.set_mode(InputMode::PropertyList);
+            return;
+        };
+        let keys = match &target {
+            PropTarget::GlobalSettings => self
+                .archive
+                .settings
+                .as_ref()
+                .map(|s| s.to_property_map().keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default(),
+            PropTarget::PluginSettings(id) => self
+                .archive
+                .plugin_settings
+                .get(id)
+                .map(|m| m.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default(),
+        };
+        if let Some(key) = keys.get(selected).cloned() {
+            self.push_undo();
+            match &target {
+                PropTarget::GlobalSettings => {
+                    if let Some(s) = self.archive.settings.as_mut() {
+                        s.remove_property(&key);
                     }
                 }
-                self.dirty = true;
-                let len = keys.len().saturating_sub(1);
+                PropTarget::PluginSettings(id) => {
+                    if let Some(m) = self.archive.plugin_settings.get_mut(id) {
+                        m.remove(&key);
+                    }
+                }
+            }
+            self.dirty = true;
+            let len = keys.len().saturating_sub(1);
+            if let Some(p) = &mut self.prop_editor {
                 if len == 0 {
                     p.selected = 0;
                 } else if p.selected >= len {
                     p.selected = len - 1;
                 }
-                self.set_status(format!("Property '{}' deleted.", key));
             }
+            self.set_status(format!("Property '{}' deleted.", key));
         }
         self.pending_delete = None;
         self.set_mode(InputMode::PropertyList);
@@ -1780,8 +1855,13 @@ impl Explorer {
         let Some(edit) = self.edit.clone() else {
             return;
         };
+        let step = UndoStep {
+            archive: self.archive.clone(),
+            dirty: self.dirty,
+        };
         match self.apply_edit(edit) {
             Ok(msg) => {
+                self.record_undo(step);
                 self.dirty = true;
                 self.edit = None;
                 self.end_edit();
@@ -2091,6 +2171,7 @@ impl Explorer {
             row("j/k, ↑/↓", "move selection / scroll detail"),
             row("/", "incremental filter on the current tab"),
             row("a / e / x", "add / edit / delete item"),
+            row("u", "undo the last change (last 20 edits)"),
             row(
                 "s / Ctrl-S / r",
                 "save / save with unparsed data / reload (confirms if dirty)",
@@ -2727,6 +2808,7 @@ impl Component for Explorer {
                 }
             }
             KeyCode::Char('x') | KeyCode::Delete => self.start_delete(),
+            KeyCode::Char('u') => self.undo(),
             KeyCode::Char('p') => {
                 if self.current_tab() == Tab::Plugins {
                     self.open_plugin_prop_editor();
@@ -2955,7 +3037,7 @@ impl Component for Explorer {
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · s save · r reload · c config · t theme · ? help · q quit "
+            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · s save · r reload · c config · t theme · ? help · q quit "
         );
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
@@ -3323,6 +3405,73 @@ mod tests {
             .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
             .unwrap();
         assert_eq!(explorer.mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn undo_restores_a_deleted_item() {
+        let mut explorer = explorer_with_subscriptions();
+        let original = explorer.archive.subscriptions.clone();
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.subscriptions.len(), 2);
+        assert!(explorer.dirty);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.archive.subscriptions, original);
+        assert!(!explorer.dirty, "undo back to the loaded state is clean");
+        assert!(explorer.status.contains("Undid"));
+    }
+
+    #[test]
+    fn undo_history_is_capped_at_twenty_steps() {
+        let mut explorer = Explorer::default();
+        for _ in 0..UNDO_LIMIT + 5 {
+            explorer.push_undo();
+            explorer
+                .archive
+                .subscriptions
+                .push("https://example.com".into());
+            explorer.dirty = true;
+        }
+        assert_eq!(explorer.undo.len(), UNDO_LIMIT);
+
+        while !explorer.undo.is_empty() {
+            explorer.undo();
+        }
+        assert_eq!(explorer.archive.subscriptions.len(), 5);
+
+        explorer.undo();
+        assert!(explorer.status.contains("Nothing to undo"));
+    }
+
+    #[test]
+    fn saving_clears_the_undo_history() {
+        let path = std::env::temp_dir().join(format!(
+            "grayjay-export-tui-{}-undo-save.zip",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut explorer = explorer_with_subscriptions();
+        explorer.path = path.clone();
+        explorer.push_undo();
+        explorer.archive.subscriptions.pop();
+        explorer.dirty = true;
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::empty()))
+            .unwrap();
+
+        assert!(explorer.undo.is_empty(), "save discards undo history");
+        assert!(!explorer.dirty);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
