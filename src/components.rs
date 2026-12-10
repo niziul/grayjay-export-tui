@@ -23,6 +23,11 @@ pub trait Component {
         let _ = area;
         Ok(())
     }
+    /// Whether the component allows the app to quit right now. Components with
+    /// unsaved work return `false` and show their own confirmation.
+    fn can_quit(&self) -> bool {
+        true
+    }
     fn handle_events(&mut self, event: Option<Event>) -> color_eyre::Result<Option<Action>> {
         let action = match event {
             Some(Event::Key(key_event)) => self.handle_key_event(key_event)?,

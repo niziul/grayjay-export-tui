@@ -82,6 +82,7 @@ enum InputMode {
     ConfirmDelete,
     PropertyList,
     GroupEditor,
+    ConfirmDiscard,
     Help,
     ConfigMenu,
 }
@@ -199,6 +200,12 @@ enum DeleteTarget {
     GroupUrl,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscardTarget {
+    Quit,
+    Reload,
+}
+
 #[derive(Default)]
 pub struct Explorer {
     command_tx: Option<UnboundedSender<Action>>,
@@ -215,6 +222,7 @@ pub struct Explorer {
     prop_editor: Option<PropEditorState>,
     group_editor: Option<GroupEditorState>,
     pending_delete: Option<DeleteTarget>,
+    pending_discard: Option<DiscardTarget>,
     theme_name: ThemeName,
     help_scroll: u16,
     config_menu_selected: usize,
@@ -240,6 +248,7 @@ impl Explorer {
             prop_editor: None,
             group_editor: None,
             pending_delete: None,
+            pending_discard: None,
             theme_name: ThemeName::default(),
             help_scroll: 0,
             config_menu_selected: 0,
@@ -770,6 +779,46 @@ impl Explorer {
                 self.set_status(format!("Save failed: {e}"));
                 self.send(Action::Error(format!("Save failed: {e}")));
             }
+        }
+    }
+
+    fn request_discard(&mut self, target: DiscardTarget) {
+        self.pending_discard = Some(target);
+        self.set_mode(InputMode::ConfirmDiscard);
+        self.set_status(match target {
+            DiscardTarget::Quit => {
+                "Unsaved changes. Press y to quit without saving, n or Esc to stay."
+            }
+            DiscardTarget::Reload => {
+                "Unsaved changes. Press y to reload and discard them, n or Esc to cancel."
+            }
+        });
+    }
+
+    fn confirm_discard(&mut self) {
+        let target = self.pending_discard.take();
+        self.set_mode(InputMode::Normal);
+        match target {
+            Some(DiscardTarget::Quit) => self.send(Action::ForceQuit),
+            Some(DiscardTarget::Reload) => self.reload(),
+            None => {}
+        }
+    }
+
+    fn reload(&mut self) {
+        match ExportArchive::load(&self.path) {
+            Ok(a) => {
+                self.archive = a;
+                self.dirty = false;
+                self.reset_list();
+                self.prop_editor = None;
+                self.group_editor = None;
+                self.pending_delete = None;
+                self.pending_discard = None;
+                self.set_mode(InputMode::Normal);
+                self.set_status("Reloaded from disk.");
+            }
+            Err(e) => self.set_status(format!("Reload failed: {e}")),
         }
     }
 
@@ -1902,12 +1951,12 @@ impl Explorer {
             row("a / e / x", "add / edit / delete item"),
             row(
                 "s / Ctrl-S / r",
-                "save / save with unparsed data / reload from disk",
+                "save / save with unparsed data / reload (confirms if dirty)",
             ),
             row("c", "config menu (theme and property editors)"),
             row("t", "cycle color theme"),
             row("? / F1", "show this help"),
-            row("q / Ctrl-C", "quit"),
+            row("q / Ctrl-C", "quit (confirms if dirty)"),
             Line::from(""),
             heading("SECTIONS"),
             row("Settings", "properties open in the shared property editor"),
@@ -2132,6 +2181,32 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
+    fn draw_confirm_discard(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(80, 24, area);
+        f.render_widget(Clear, popup);
+        let (title, msg) = match self.pending_discard {
+            Some(DiscardTarget::Reload) => (
+                " Confirm Reload ",
+                "Reload from disk and discard unsaved changes?\n\n[y] Yes    [n/Esc] No",
+            ),
+            _ => (
+                " Confirm Quit ",
+                "Quit without saving unsaved changes?\n\n[y] Yes    [n/Esc] No",
+            ),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
+        let text = Paragraph::new(msg)
+            .block(block)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
     fn draw_property_editor(&self, frame: &mut Frame, area: Rect) {
         let theme = self.theme();
         let Some(pstate) = &self.prop_editor else {
@@ -2343,6 +2418,10 @@ impl Component for Explorer {
         Ok(())
     }
 
+    fn can_quit(&self) -> bool {
+        !self.dirty
+    }
+
     fn handle_events(&mut self, event: Option<Event>) -> color_eyre::Result<Option<Action>> {
         match event {
             Some(Event::Key(key)) => self.handle_key_event(key),
@@ -2386,6 +2465,18 @@ impl Component for Explorer {
                 }
                 return Ok(None);
             }
+            InputMode::ConfirmDiscard => {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_discard(),
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        self.pending_discard = None;
+                        self.set_mode(InputMode::Normal);
+                        self.set_status("Discard cancelled.");
+                    }
+                    _ => {}
+                }
+                return Ok(None);
+            }
             InputMode::PropertyList => {
                 self.handle_property_list_key(key);
                 return Ok(None);
@@ -2411,7 +2502,7 @@ impl Component for Explorer {
                 self.set_mode(InputMode::Help);
                 self.set_status("Help: ↑/↓ or j/k scroll, Esc close.");
             }
-            KeyCode::Char('c') => {
+            KeyCode::Char('c') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.config_menu_selected = 0;
                 self.set_mode(InputMode::ConfigMenu);
                 self.set_status("Config: ↑/↓ select, ←/→ theme, Enter open, Esc close.");
@@ -2474,26 +2565,22 @@ impl Component for Explorer {
             }
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => self.save(true),
             KeyCode::Char('s') => self.save(false),
-            KeyCode::Char('r') => match ExportArchive::load(&self.path) {
-                Ok(a) => {
-                    self.archive = a;
-                    self.dirty = false;
-                    self.reset_list();
-                    self.prop_editor = None;
-                    self.group_editor = None;
-                    self.pending_delete = None;
-                    self.set_mode(InputMode::Normal);
-                    self.set_status("Reloaded from disk.");
+            KeyCode::Char('r') => {
+                if self.dirty {
+                    self.request_discard(DiscardTarget::Reload);
+                } else {
+                    self.reload();
                 }
-                Err(e) => self.set_status(format!("Reload failed: {e}")),
-            },
+            }
             _ => {}
         }
         Ok(None)
     }
 
     fn update(&mut self, action: Action) -> color_eyre::Result<Option<Action>> {
-        let _ = action;
+        if action == Action::Quit && self.dirty {
+            self.request_discard(DiscardTarget::Quit);
+        }
         Ok(None)
     }
 
@@ -2695,6 +2782,7 @@ impl Component for Explorer {
         match self.mode {
             InputMode::Editing => self.draw_editor(frame, area),
             InputMode::ConfirmDelete => self.draw_confirm(frame, area),
+            InputMode::ConfirmDiscard => self.draw_confirm_discard(frame, area),
             InputMode::PropertyList => self.draw_property_editor(frame, area),
             InputMode::GroupEditor => self.draw_group_editor(frame, area),
             InputMode::Help => self.draw_help(frame, area),
@@ -3080,6 +3168,58 @@ mod tests {
             explorer.status
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn quit_is_blocked_while_dirty_and_confirmed_with_y() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut explorer = Explorer {
+            dirty: true,
+            command_tx: Some(tx),
+            ..Default::default()
+        };
+
+        assert!(!explorer.can_quit());
+        explorer.update(Action::Quit).unwrap();
+        assert_eq!(explorer.mode, InputMode::ConfirmDiscard);
+        assert_eq!(explorer.pending_discard, Some(DiscardTarget::Quit));
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()))
+            .unwrap();
+
+        let mut actions = Vec::new();
+        while let Ok(action) = rx.try_recv() {
+            actions.push(action);
+        }
+        assert!(actions.contains(&Action::ForceQuit), "actions: {actions:?}");
+        assert!(explorer.pending_discard.is_none());
+    }
+
+    #[test]
+    fn reload_asks_before_discarding_unsaved_changes() {
+        let mut explorer = Explorer {
+            dirty: true,
+            ..Default::default()
+        };
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::ConfirmDiscard);
+        assert_eq!(explorer.pending_discard, Some(DiscardTarget::Reload));
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::Normal);
+        assert!(explorer.pending_discard.is_none());
+        assert!(explorer.dirty, "cancelling must keep the unsaved state");
+    }
+
+    #[test]
+    fn clean_explorer_can_quit_without_confirmation() {
+        assert!(Explorer::default().can_quit());
     }
 
     #[test]
