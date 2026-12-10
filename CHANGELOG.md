@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - Quitting and reloading ask for confirmation when there are unsaved changes.
 - Unencrypted `.ezip` auto-backups open directly, and saving one preserves its
   header. Encrypted and legacy backups are rejected with a clear error.
+- `/` filters the current tab incrementally; each tab keeps its own query and
+  the list title shows `matching/total`.
 
 ### Changed
 
