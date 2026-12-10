@@ -85,6 +85,8 @@ enum InputMode {
     GroupEditor,
     ConfirmDiscard,
     Filter,
+    PruneMenu,
+    PruneInput,
     Help,
     ConfigMenu,
 }
@@ -201,6 +203,30 @@ enum DeleteTarget {
     Property,
     GroupUrl,
     Duplicates,
+    HistoryPrune { mode: PruneMode, value: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PruneMode {
+    OlderThanDays,
+    KeepLast,
+}
+
+impl PruneMode {
+    const ALL: [Self; 2] = [Self::OlderThanDays, Self::KeepLast];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OlderThanDays => "Delete entries older than N days",
+            Self::KeepLast => "Keep only the newest N entries",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PruneState {
+    mode: PruneMode,
+    buffer: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -266,6 +292,8 @@ pub struct Explorer {
     filters: [String; Tab::ALL.len()],
     /// Display order per tab; archive order by default.
     sort_modes: [SortMode; Tab::ALL.len()],
+    prune: Option<PruneState>,
+    prune_selected: usize,
     /// Recent pre-change snapshots, oldest first.
     undo: VecDeque<UndoStep>,
     theme_name: ThemeName,
@@ -296,6 +324,8 @@ impl Explorer {
             pending_discard: None,
             filters: Default::default(),
             sort_modes: Default::default(),
+            prune: None,
+            prune_selected: 0,
             undo: VecDeque::new(),
             theme_name: ThemeName::default(),
             help_scroll: 0,
@@ -710,6 +740,160 @@ impl Explorer {
         self.set_status(format!(
             "Removed {removed} duplicate URL(s). Press u to undo."
         ));
+    }
+
+    fn open_prune_menu(&mut self) {
+        if self.current_tab() != Tab::History {
+            self.set_status("Prune is available on the History tab.");
+            return;
+        }
+        if self.archive.history.is_empty() {
+            self.set_status("History is empty.");
+            return;
+        }
+        self.prune = None;
+        self.prune_selected = 0;
+        self.set_mode(InputMode::PruneMenu);
+        self.set_status("Prune history: ↑/↓ select, Enter choose, Esc cancel.");
+    }
+
+    fn handle_prune_menu_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.set_mode(InputMode::Normal);
+                self.set_status("Prune cancelled.");
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.prune_selected = self.prune_selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.prune_selected = (self.prune_selected + 1).min(PruneMode::ALL.len() - 1);
+            }
+            KeyCode::Enter => self.start_prune_input(),
+            _ => {}
+        }
+    }
+
+    fn start_prune_input(&mut self) {
+        let mode = PruneMode::ALL[self.prune_selected.min(PruneMode::ALL.len() - 1)];
+        self.prune = Some(PruneState {
+            mode,
+            buffer: String::new(),
+        });
+        self.set_mode(InputMode::PruneInput);
+        self.set_status(match mode {
+            PruneMode::OlderThanDays => {
+                "Delete history older than how many days? Type a number, Enter next, Esc back."
+            }
+            PruneMode::KeepLast => {
+                "Keep how many newest history entries? Type a number, Enter next, Esc back."
+            }
+        });
+    }
+
+    fn handle_prune_input_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.prune = None;
+                self.set_mode(InputMode::PruneMenu);
+                self.set_status("Prune history: ↑/↓ select, Enter choose, Esc cancel.");
+            }
+            KeyCode::Backspace => {
+                if let Some(prune) = &mut self.prune {
+                    prune.buffer.pop();
+                }
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() => {
+                if let Some(prune) = &mut self.prune {
+                    prune.buffer.push(c);
+                }
+            }
+            KeyCode::Enter => self.start_prune_confirm(),
+            _ => {}
+        }
+    }
+
+    fn start_prune_confirm(&mut self) {
+        let Some(state) = self.prune.take() else {
+            return;
+        };
+        match state.buffer.trim().parse::<usize>() {
+            Ok(value) if value > 0 => {
+                let count = self.history_prune_count(state.mode, value);
+                if count == 0 {
+                    self.set_mode(InputMode::PruneMenu);
+                    self.set_status("No history entries match that rule.");
+                } else {
+                    self.pending_delete = Some(DeleteTarget::HistoryPrune {
+                        mode: state.mode,
+                        value,
+                    });
+                    self.set_mode(InputMode::ConfirmDelete);
+                    self.set_status(format!("Delete {count} history entries? (y/n)"));
+                }
+            }
+            _ => {
+                self.prune = Some(state);
+                self.set_status("Enter a positive whole number.");
+            }
+        }
+    }
+
+    /// Oldest datetime that survives a prune, or `None` when nothing would be
+    /// removed.
+    fn history_prune_cutoff(&self, mode: PruneMode, value: usize) -> Option<i64> {
+        let history = &self.archive.history;
+        match mode {
+            PruneMode::OlderThanDays => {
+                let seconds = i64::try_from(value)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(86_400);
+                Some(now_unix().saturating_sub(seconds))
+            }
+            PruneMode::KeepLast => {
+                if value == 0 || value >= history.len() {
+                    return None;
+                }
+                let mut datetimes: Vec<i64> = history.iter().map(|h| h.datetime).collect();
+                datetimes.sort_unstable_by(|a, b| b.cmp(a));
+                Some(datetimes[value - 1])
+            }
+        }
+    }
+
+    fn history_prune_count(&self, mode: PruneMode, value: usize) -> usize {
+        let Some(cutoff) = self.history_prune_cutoff(mode, value) else {
+            return 0;
+        };
+        self.archive
+            .history
+            .iter()
+            .filter(|entry| entry.datetime < cutoff)
+            .count()
+    }
+
+    fn apply_history_prune(&mut self, mode: PruneMode, value: usize) {
+        let Some(cutoff) = self.history_prune_cutoff(mode, value) else {
+            self.pending_delete = None;
+            self.set_mode(InputMode::Normal);
+            self.set_status("No history entries matched.");
+            return;
+        };
+        let count = self.history_prune_count(mode, value);
+        self.pending_delete = None;
+        if count == 0 {
+            self.set_mode(InputMode::Normal);
+            self.set_status("No history entries matched.");
+            return;
+        }
+        self.push_undo();
+        self.archive
+            .history
+            .retain(|entry| entry.datetime >= cutoff);
+        self.dirty = true;
+        self.reset_list();
+        self.set_mode(InputMode::Normal);
+        self.set_status(format!("Deleted {count} history entries. Press u to undo."));
     }
 
     fn handle_filter_key(&mut self, key: KeyEvent) {
@@ -2304,6 +2488,7 @@ impl Explorer {
             row("a / e / x", "add / edit / delete item"),
             row("u", "undo the last change (last 20 edits)"),
             row("o / d", "cycle sort order / remove duplicate URLs"),
+            row("p", "plugin settings (Plugins) or prune menu (History)"),
             row(
                 "s / Ctrl-S / r",
                 "save / save with unparsed data / reload (confirms if dirty)",
@@ -2562,6 +2747,80 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
+    fn draw_prune_menu(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(64, 28, area);
+        f.render_widget(Clear, popup);
+
+        let mut lines = Vec::new();
+        for (index, mode) in PruneMode::ALL.iter().enumerate() {
+            let selected = index == self.prune_selected;
+            let marker = if selected { "▶ " } else { "  " };
+            let style = if selected {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text)
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{marker}{}", mode.label()),
+                style,
+            )));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "j/k select · Enter choose · Esc cancel",
+            Style::default().fg(theme.muted),
+        )));
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Prune history ")
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
+        let text = Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
+    fn draw_prune_input(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let Some(prune) = &self.prune else {
+            return;
+        };
+        let popup = centered_rect(70, 22, area);
+        f.render_widget(Clear, popup);
+        let prompt = match prune.mode {
+            PruneMode::OlderThanDays => "Delete history older than how many days?",
+            PruneMode::KeepLast => "Keep how many newest history entries?",
+        };
+        let lines = vec![
+            Line::from(Span::styled(prompt, Style::default().fg(theme.title))),
+            Line::from(""),
+            Line::from(vec![
+                Span::raw("> "),
+                Span::styled(prune.buffer.clone(), Style::default().fg(theme.accent)),
+                Span::styled("▌", Style::default().fg(theme.accent)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Type a number · Enter next · Esc back",
+                Style::default().fg(theme.muted),
+            )),
+        ];
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Prune history ")
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.accent));
+        let text = Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
     fn draw_filter(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme();
         let popup = centered_rect(70, 15, area);
@@ -2815,6 +3074,9 @@ impl Component for Explorer {
                         Some(DeleteTarget::Property) => self.apply_delete_prop(),
                         Some(DeleteTarget::GroupUrl) => self.apply_delete_group_url(),
                         Some(DeleteTarget::Duplicates) => self.apply_dedupe(),
+                        Some(DeleteTarget::HistoryPrune { mode, value }) => {
+                            self.apply_history_prune(mode, value);
+                        }
                         _ => self.apply_delete(),
                     },
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -2854,6 +3116,14 @@ impl Component for Explorer {
             }
             InputMode::Filter => {
                 self.handle_filter_key(key);
+                return Ok(None);
+            }
+            InputMode::PruneMenu => {
+                self.handle_prune_menu_key(key);
+                return Ok(None);
+            }
+            InputMode::PruneInput => {
+                self.handle_prune_input_key(key);
                 return Ok(None);
             }
             InputMode::PropertyList => {
@@ -2947,9 +3217,11 @@ impl Component for Explorer {
             KeyCode::Char('p') => {
                 if self.current_tab() == Tab::Plugins {
                     self.open_plugin_prop_editor();
+                } else if self.current_tab() == Tab::History {
+                    self.open_prune_menu();
                 } else {
                     self.set_status(
-                        "Press 'p' in the Plugins tab to edit plugin setting properties.",
+                        "Press 'p' in Plugins to edit settings, or in History to prune.",
                     );
                 }
             }
@@ -3174,6 +3446,7 @@ impl Component for Explorer {
             Tab::Plugins => "a add · e edit · p plugin settings · x delete",
             Tab::Settings => "a add · e edit · x delete properties",
             Tab::Groups => "a new group · e/Enter group editor · x delete",
+            Tab::History => "a add · e/Enter edit · x delete · p prune",
             _ => "a add · e/Enter edit · x delete",
         };
         let help = format!(
@@ -3210,6 +3483,8 @@ impl Component for Explorer {
             InputMode::PropertyList => self.draw_property_editor(frame, area),
             InputMode::GroupEditor => self.draw_group_editor(frame, area),
             InputMode::Filter => self.draw_filter(frame, area),
+            InputMode::PruneMenu => self.draw_prune_menu(frame, area),
+            InputMode::PruneInput => self.draw_prune_input(frame, area),
             InputMode::Help => self.draw_help(frame, area),
             InputMode::ConfigMenu => self.draw_config_menu(frame, area),
             InputMode::Normal => {}
@@ -3720,6 +3995,118 @@ mod tests {
             vec!["https://a.example", "https://b.example"]
         );
         assert!(explorer.status.contains("Removed 1"));
+    }
+
+    fn explorer_with_history(ages_in_days: &[i64]) -> Explorer {
+        let tab_index = Tab::ALL
+            .iter()
+            .position(|tab| *tab == Tab::History)
+            .unwrap();
+        let now = now_unix();
+        let mut explorer = Explorer {
+            archive: ExportArchive {
+                history: ages_in_days
+                    .iter()
+                    .enumerate()
+                    .map(|(index, days)| HistoryEntry {
+                        url: format!("https://example.com/{index}"),
+                        datetime: now.saturating_sub(days.saturating_mul(86_400)),
+                        title: format!("Video {index}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            tab_index,
+            ..Default::default()
+        };
+        explorer.reset_list();
+        explorer
+    }
+
+    #[test]
+    fn prune_keep_newest_asks_then_deletes_and_undoes() {
+        let mut explorer = explorer_with_history(&[1, 2, 10]);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::PruneMenu);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.mode, InputMode::PruneInput);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::ConfirmDelete);
+        assert!(
+            explorer.status.contains("Delete 1 history entries"),
+            "status: {}",
+            explorer.status
+        );
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.history.len(), 2);
+        assert!(
+            explorer
+                .archive
+                .history
+                .iter()
+                .all(|entry| entry.title != "Video 2"),
+            "the ten-day-old entry should be gone"
+        );
+        assert!(explorer.dirty);
+
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::empty()))
+            .unwrap();
+        assert_eq!(explorer.archive.history.len(), 3);
+        assert!(!explorer.dirty);
+    }
+
+    #[test]
+    fn prune_older_than_days_removes_only_old_entries() {
+        let mut explorer = explorer_with_history(&[2, 40]);
+
+        assert_eq!(
+            explorer.history_prune_count(PruneMode::OlderThanDays, 30),
+            1
+        );
+        explorer.apply_history_prune(PruneMode::OlderThanDays, 30);
+
+        assert_eq!(explorer.archive.history.len(), 1);
+        assert_eq!(explorer.archive.history[0].title, "Video 0");
+        assert!(explorer.status.contains("Deleted 1"));
+    }
+
+    #[test]
+    fn prune_rejects_non_positive_numbers() {
+        let mut explorer = explorer_with_history(&[1]);
+        explorer.open_prune_menu();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::empty()))
+            .unwrap();
+        explorer
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()))
+            .unwrap();
+
+        assert_eq!(explorer.mode, InputMode::PruneInput);
+        assert!(explorer.status.contains("positive"));
     }
 
     #[test]
