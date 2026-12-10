@@ -86,6 +86,7 @@ Normal mode:
 | `PgUp` / `PgDn` | Move selection by 10 |
 | `g` / `G`, `Home` / `End` | Jump to first / last item |
 | `a` / `e` / `x` (`Delete`) | Add / edit / delete the selected item |
+| `u` | Undo the last change (last 20 edits; cleared by save or reload) |
 | `Enter` | Edit the selected item; on Groups, open the group editor |
 | `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
 | `c` | Config menu (theme, settings editors, paths) |

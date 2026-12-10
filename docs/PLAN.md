@@ -45,7 +45,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 |---|--------|-------|--------|
 | 6 | `feat/ezip` | Open unencrypted `.ezip` auto-backups; clear error when encrypted | [x] |
 | 7 | `feat/filter` | `/` incremental filter per tab, `Esc` clears, `filtered/total` in title | [x] |
-| 8 | `feat/undo` | Snapshot stack (20), `u` restores, cleared by save/reload | [ ] |
+| 8 | `feat/undo` | Snapshot stack (20), `u` restores, cleared by save/reload | [x] |
 | 9 | `feat/sort-dedupe` | Sort keys per tab; dedupe URLs via confirm modal (undoable) | [ ] |
 | 10 | `feat/history-prune` | Delete older than N days / keep last N, through the confirm modal | [ ] |
 | 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [ ] |
