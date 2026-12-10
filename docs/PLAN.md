@@ -57,13 +57,15 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [ ] |
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [ ] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [ ] |
+| 19 | `feat/startup-logo` | Show the bundled Grayjay SVG once at startup, then continue to the normal TUI | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
 features (8 → 9, 10), atomic save before save-as (3 → 13), and safety before
 `.ezip` so a real phone backup is never written by the unsafe save path.
 The remaining work is ordered by user-facing interaction first, then CLI
-convenience; PR16 can be developed independently but must still pass the full
-integration checks before release.
+convenience. PR16 can be developed independently. PR19 is a focused startup
+and rendering change; it must not alter the normal banner or leave the terminal
+in graphics mode after the splash exits.
 
 ## Per-PR detail
 
@@ -254,6 +256,31 @@ the coverage instead of replacing the existing section-specific behavior.
 - Update README keybindings and add a changelog entry.
 - Definition of done: palette actions invoke the same behavior as shortcuts.
 
+### 19 · `feat/startup-logo`
+
+- Bundle `assets/grayjay-logo.svg` as the source artwork; the executable must
+  not read it from the user's Pictures directory at runtime.
+- Show the full logo once per process launch, after the archive and app
+  configuration load and after `Tui::enter()` initializes the terminal. Then
+  continue into the existing Explorer view with its current banner. Do not
+  show the full logo in Overview, empty collections, or later redraws.
+- Center and scale the logo to the available terminal area. Dismiss after a
+  brief, documented interval or on an early keypress; resize events should
+  redraw it without restarting the splash timer. Do not require a keypress to
+  make the normal TUI appear.
+- Render the bundled SVG through a supported terminal image protocol when
+  available. Bundle a Unicode text-art fallback as well; never depend on the
+  original file in the user's Pictures directory. Plain terminals must still
+  show a usable startup mark.
+- Keep image-protocol output and terminal cleanup isolated so normal Ratatui
+  drawing resumes cleanly and terminal state is restored on exit or error.
+- Tests: splash dimensions/layout and one-time transition; fallback rendering;
+  early dismissal; resize; normal TUI and existing banner after dismissal.
+  Manually verify in a graphics-capable terminal and a plain terminal.
+- Add the startup behavior to the README and a changelog entry.
+- Definition of done: startup displays the logo once, then the existing TUI
+  behaves as before and the terminal is restored correctly on exit.
+
 ## Per-PR routine
 
 ```sh
@@ -270,7 +297,7 @@ gh pr create --fill --base master
 gh pr merge --rebase --delete-branch
 ```
 
-UI PRs (5, 7, 9, 14, 15, 18) also attach a 120×30 tmux capture and render tests in
+UI PRs (5, 7, 9, 14, 15, 18, 19) also attach a 120×30 tmux capture and render tests in
 `explorer.rs`'s test module. PR bodies use **What / Why / How tested /
 Screenshots / Changelog / Didn't touch**.
 
