@@ -16,8 +16,9 @@ reviewable and revertible.
   behavior is user-facing.
 - **Merge only green**: `gh pr merge --rebase --delete-branch`. No force-push to
   `master`.
-- **Version from tags**: 0.1.1 for the safety series, 0.2.0 for the feature
-  series. The tag is the source of truth; only `Cargo.toml` is bumped by hand.
+- **Version from tags**: release tags are the source of truth. Do not promise a
+  release number until the release commit and included changes are confirmed;
+  only `Cargo.toml` is bumped by hand.
 
 ## Roadmap
 
@@ -31,7 +32,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 1 | `chore/green-ci` | CI trigger branch, rustfmt, clippy, drop `human-panic` | [x] |
 | 2 | `test/archive-fixtures` | Synthetic archive fixture, round-trip + unknown-entry tests | [x] |
 
-### Safety → v0.1.1
+### Safety series
 
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
@@ -39,7 +40,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 4 | `fix/preserve-unparsed` | Never drop entries/history rows that fail to parse; warn and block save | [x] |
 | 5 | `fix/unsaved-guard` | Confirm before quit and before reload when `dirty` | [x] |
 
-### Features → v0.2.0
+### Features and polish
 
 | # | Branch | Scope | Status |
 |---|--------|-------|--------|
@@ -51,13 +52,16 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [x] |
 | 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [x] |
 | 13 | `feat/save-as` | `S` writes to a new path and updates the session path | [x] |
-| 14 | `feat/mouse-paste` | Enable wheel scroll + bracketed paste; drop dead-code expectations | [ ] |
-| 15 | `feat/footer-hints` | Per-tab key hints and empty-state placeholders | [ ] |
-| 16 | `chore/cli-ergonomics` | Git SHA in `-V`; default to the newest `export_*.zip` | [ ] |
+| 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [ ] |
+| 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [ ] |
+| 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
 features (8 → 9, 10), atomic save before save-as (3 → 13), and safety before
 `.ezip` so a real phone backup is never written by the unsafe save path.
+The remaining work is ordered by user-facing interaction first, then CLI
+convenience; PR16 can be developed independently but must still pass the full
+integration checks before release.
 
 ## Per-PR detail
 
@@ -142,11 +146,82 @@ test: render and dismiss the discard confirmation
 - Smallest possible `App` hook (`Component::can_quit()` or a `QuitRequested`
   action).
 
-### 6–16 · features and polish
+### 6–13 · completed features
 
-Each is one branch, 1–4 atomic commits, tests where the change is testable, and
-a changelog line. The table above is the scope definition; the rules in
-"Workflow rules" apply unchanged.
+PRs 6–13 are marked merged in the roadmap. Their detailed implementation
+acceptance criteria are retained in their PRs, changelog entries, and tests;
+avoid reopening them as unfinished work unless a regression is found.
+
+### 14 · `feat/mouse-paste`
+
+The TUI event layer already represents mouse and paste events, and `Tui`
+provides opt-in mouse-capture and bracketed-paste switches. This PR must wire
+those capabilities into the running application and Explorer rather than
+reimplementing event decoding.
+
+- Enable mouse capture and bracketed paste on TUI entry; reliably disable them
+  during exit and suspension, including error paths.
+- Handle mouse-wheel scrolling in the pane under the pointer. Define behavior
+  for the list pane versus the detail pane, and avoid changing selection when
+  the pointer is over unrelated UI.
+- Define modal behavior explicitly: wheel events should scroll a modal's
+  content when it is scrollable, otherwise be ignored without changing the
+  underlying view.
+- Route paste events to the active text editor/filter/path prompt. Preserve
+  ordinary text, handle multiline input according to each editor's contract,
+  and reject or normalize control characters that could corrupt terminal input.
+- Do not interpret pasted text as keybindings. Keep paste handling separate
+  from key-event handling.
+- Tests: event-routing tests for active and inactive modes; tests for multiline
+  and control-character handling; manual verification with a mouse-enabled
+  terminal at normal and narrow sizes.
+- Remove the dead-code expectations for `mouse()` and `paste()` once they are
+  genuinely used. Keep `resume()`'s expectation only if it remains unused after
+  the lifecycle wiring is complete.
+- Definition of done: mouse and paste work without breaking keyboard-only
+  operation, terminal restoration, or modal input.
+
+### 15 · `feat/footer-hints`
+
+Some contextual footer hints already exist for individual sections. Complete
+the coverage instead of replacing the existing section-specific behavior.
+
+- Audit every tab/section and show only actions that are valid in that context.
+- Ensure the hint text agrees with actual key handling and modal state; do not
+  advertise shortcuts that are unavailable or silently ignored.
+- Add useful empty-state text for empty collections. Each message should explain
+  what the section contains and, where applicable, the next available action
+  (add, import, rebuild, or navigate elsewhere).
+- Distinguish a genuinely empty collection from a filtered-to-zero result.
+- Keep hints and empty states readable in narrow terminals; truncate or wrap
+  deliberately rather than allowing the footer to push out the main content.
+- Tests: render tests for every section's empty state, filtered-empty state, and
+  contextual footer; manual 120×30 and narrow-terminal verification.
+- Definition of done: no section presents a blank list without explanation, and
+  every displayed shortcut is valid in the current context.
+
+### 16 · `chore/cli-ergonomics`
+
+- Change the positional archive argument to `Option<PathBuf>` so the program can
+  distinguish an explicitly supplied path from an omitted path.
+- When a path is supplied, use it exactly as requested; do not silently fall
+  back to another archive if it is missing or invalid.
+- When omitted, search the documented input directory for matching
+  `export_*.zip` files and select the newest by a clearly defined rule
+  (prefer parsed export timestamp in the filename; use modification time only
+  as a documented fallback for names without a parseable timestamp).
+- Decide and document whether `.ezip` backups participate in automatic
+  discovery. Do not include encrypted backups as if they were readable exports.
+- If no candidate exists, print an actionable error that explains how to pass a
+  path explicitly.
+- Expose the build Git SHA in `-V` alongside the existing version. Use a short
+  SHA for display and a stable fallback such as `unknown` when metadata is
+  unavailable (for example, source archives without a Git checkout).
+- Tests: explicit path wins; newest timestamp wins; malformed timestamp fallback;
+  no candidates; non-matching files ignored; version output with and without
+  Git metadata.
+- Definition of done: existing explicit-path usage remains backward compatible,
+  and no-path startup is deterministic and documented.
 
 ## Per-PR routine
 
@@ -170,25 +245,38 @@ Screenshots / Changelog / Didn't touch**.
 
 ## Parallelism
 
-Almost every feature touches `src/components/explorer.rs`, so the feature series
-is serial. Only these are independent enough for worktrees:
+Most UI features touch `src/components/explorer.rs`, so PRs 14 and 15 should
+be implemented and integrated serially to reduce conflicts.
 
-- PR 3, 4, 6 (`src/model.rs`) alongside PR 16 (`src/cli.rs`, `build.rs`).
-- PR 1 touches several files and must land alone first.
+- PR16 (`src/cli.rs`, `src/main.rs`, `build.rs`) can be developed in parallel
+  with PR14 or PR15 because its primary implementation surface is separate.
+  Integrate it independently, then run the full suite on the resulting
+  `master`.
+- PRs 3, 4, and 6 historically shared `src/model.rs`; they are already merged.
+  Do not treat them as parallel work remaining on the roadmap.
+- PR1 touched several files and was a prerequisite for the rest; it is complete.
 
 If `explorer.rs` passes ~3500 lines after PR 12, insert an optional
 `refactor/split-explorer` PR (one module per tab, no behavior change) before
-PR 13–15.
+PR 14–15. Since the file is already large, evaluate whether the split would
+reduce conflict risk before beginning both UI tasks; do not make it a prerequisite
+unless the extraction can remain behavior-preserving and independently tested.
 
 ## Release bookkeeping
 
 - `CHANGELOG.md` is added in PR 1 with `## [Unreleased]`; every user-visible PR
   appends one line.
-- **v0.1.1** after PR 5: safety fixes only.
-- **v0.2.0** after PR 16: features and polish. Re-capture the nine screenshots
-  with `optipng` before tagging.
+- PRs 0–13 are marked complete in this plan. The v0.1.1/v0.2.0 milestones were
+  the original intended release sequence, not proof that either tag was created.
+  Verify the actual tags and release history before deciding the next version.
+- Do not retroactively tag an old commit as the next release without checking
+  whether that tag already exists and whether users have consumed later builds.
+  Prefer releasing the current, tested `master` with an accurate changelog.
+- Before tagging: smoke-test `cargo build --release`, verify the changelog and
+  version metadata, and re-capture the nine screenshots with `optipng` if the
+  UI has changed.
 - Tag with `git tag -a vX.Y.Z`, push the tag, and use `gh release create` with
-  the changelog section. Smoke-test `cargo build --release` first.
+  the corresponding changelog section.
 
 ## Risks
 
@@ -198,4 +286,9 @@ PR 13–15.
   irreversible operations.
 - **Fixtures are synthetic**, so no personal export data lands in a public repo.
 - **PR 1 must land first**, otherwise `master` has no CI enforcement to gate the
-  rest.
+  rest; it is already complete.
+- **Terminal lifecycle is part of mouse/paste correctness**: capture modes must
+  be restored after normal exit, errors, and suspend/resume.
+- **Automatic archive selection can surprise users**: an explicitly supplied
+  path must always take precedence, and discovery rules must be visible in
+  `--help`/README documentation.
