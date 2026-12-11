@@ -1,3 +1,4 @@
+use super::groups::group_detail_text;
 use super::*;
 
 impl Explorer {
