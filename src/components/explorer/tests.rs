@@ -826,7 +826,11 @@ fn config_menu_navigates_and_changes_theme() {
 }
 
 fn rendered_text(explorer: &mut Explorer) -> String {
-    let backend = TestBackend::new(100, 40);
+    rendered_text_at(explorer, 100, 40)
+}
+
+fn rendered_text_at(explorer: &mut Explorer, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
         .draw(|frame| explorer.draw(frame, frame.area()).unwrap())
@@ -850,6 +854,84 @@ fn base_view_renders_banner_and_themed_title() {
     assert!(rendered.contains("Grayjay Export"), "title missing");
     assert!(rendered.contains("Midnight"), "theme label missing");
     assert!(rendered.contains("Overview"), "tabs missing");
+}
+
+#[test]
+fn empty_sections_render_an_actionable_explanation() {
+    for (tab, expected) in [
+        (Tab::Settings, "No settings properties"),
+        (Tab::Subscriptions, "No subscriptions"),
+        (Tab::Groups, "No subscription groups"),
+        (Tab::History, "No history entries"),
+        (Tab::Playlists, "No playlists"),
+        (Tab::Plugins, "No plugins configured"),
+        (Tab::Videos, "No cached videos"),
+        (Tab::Channels, "No cached channels"),
+    ] {
+        let mut explorer = Explorer {
+            tab_index: Tab::ALL
+                .iter()
+                .position(|candidate| *candidate == tab)
+                .unwrap(),
+            ..Default::default()
+        };
+        explorer.reset_list();
+        let rendered = rendered_text_at(&mut explorer, 220, 40);
+        assert!(rendered.contains(expected), "{tab:?}: {rendered}");
+        assert!(rendered.contains("Press a"), "{tab:?}: {rendered}");
+    }
+}
+
+#[test]
+fn filtered_to_zero_renders_a_filter_specific_empty_state() {
+    let mut explorer = explorer_with_subscriptions();
+    explorer.filters[explorer.tab_index] = "zzz".into();
+    explorer.reset_list();
+    let rendered = rendered_text_at(&mut explorer, 220, 40);
+    assert!(rendered.contains("No subscriptions match"), "{rendered}");
+    assert!(rendered.contains("Esc to clear"), "{rendered}");
+    assert!(!rendered.contains("Press a to add one"), "{rendered}");
+}
+
+#[test]
+fn footer_shows_contextual_hints_per_section() {
+    for (tab, expected) in [
+        (Tab::Overview, "↑/↓ scroll"),
+        (Tab::Settings, "a add"),
+        (Tab::Subscriptions, "d dedupe"),
+        (Tab::Groups, "a new group"),
+        (Tab::History, "p prune"),
+        (Tab::Playlists, "e/Enter edit"),
+        (Tab::Plugins, "p settings"),
+        (Tab::Videos, "x delete"),
+        (Tab::Channels, "x delete"),
+    ] {
+        let mut explorer = Explorer {
+            tab_index: Tab::ALL
+                .iter()
+                .position(|candidate| *candidate == tab)
+                .unwrap(),
+            ..Default::default()
+        };
+        explorer.reset_list();
+        let rendered = rendered_text_at(&mut explorer, 300, 40);
+        assert!(rendered.contains(expected), "{tab:?}: {rendered}");
+    }
+}
+
+#[test]
+fn narrow_terminal_keeps_footer_and_empty_state_readable() {
+    let mut explorer = Explorer {
+        tab_index: Tab::ALL
+            .iter()
+            .position(|tab| *tab == Tab::Settings)
+            .unwrap(),
+        ..Default::default()
+    };
+    explorer.reset_list();
+    let rendered = rendered_text_at(&mut explorer, 40, 20);
+    assert!(rendered.contains("No settings"), "{rendered}");
+    assert!(rendered.contains("? help"), "{rendered}");
 }
 
 #[test]
