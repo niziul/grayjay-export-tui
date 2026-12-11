@@ -412,15 +412,24 @@ impl Component for Explorer {
             }
             title.push(' ');
 
-            let list = List::new(items)
-                .block(Block::default().borders(Borders::ALL).title(title))
-                .highlight_style(
-                    Style::default()
-                        .bg(theme.selected_bg)
-                        .add_modifier(Modifier::BOLD),
-                )
-                .highlight_symbol("▶ ");
-            frame.render_stateful_widget(list, body[0], &mut self.list_state);
+            let block = Block::default().borders(Borders::ALL).title(title);
+            if let Some(empty) = self.empty_state_text() {
+                let paragraph =
+                    Paragraph::new(Span::styled(empty, Style::default().fg(theme.muted)))
+                        .block(block)
+                        .wrap(Wrap { trim: false });
+                frame.render_widget(paragraph, body[0]);
+            } else {
+                let list = List::new(items)
+                    .block(block)
+                    .highlight_style(
+                        Style::default()
+                            .bg(theme.selected_bg)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                    .highlight_symbol("▶ ");
+                frame.render_stateful_widget(list, body[0], &mut self.list_state);
+            }
 
             let detail = Paragraph::new(self.detail_text())
                 .block(Block::default().borders(Borders::ALL).title(" Detail "))
@@ -429,16 +438,7 @@ impl Component for Explorer {
             frame.render_widget(detail, body[1]);
         }
 
-        let section_help = match self.current_tab() {
-            Tab::Plugins => "a add · e edit · p plugin settings · x delete",
-            Tab::Settings => "a add · e edit · x delete properties",
-            Tab::Groups => "a new group · e/Enter group editor · x delete",
-            Tab::History => "a add · e/Enter edit · x delete · p prune",
-            _ => "a add · e/Enter edit · x delete",
-        };
-        let help = format!(
-            " ←/→ sections · ↑/↓ select · / filter · {section_help} · u undo · o sort · d dedupe · m merge · R caches · s save · S save as · r reload · c config · t theme · ? help · q quit "
-        );
+        let help = self.footer_hints(chunks[3].width);
         let status_text = self.status.clone();
         let status_color = if status_text.contains("failed") || status_text.contains("rror") {
             theme.error

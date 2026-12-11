@@ -31,6 +31,7 @@ mod groups;
 mod properties;
 
 mod helpers;
+mod hints;
 mod input;
 mod save;
 mod tools;
