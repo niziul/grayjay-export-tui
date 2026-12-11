@@ -285,12 +285,11 @@ Most UI features touch `src/components/explorer.rs`, so the remaining UI PRs
   Do not treat them as parallel work remaining on the roadmap.
 - PR1 touched several files and was a prerequisite for the rest; it is complete.
 
-If `explorer.rs` passes ~3500 lines after PR 12, insert an optional
-`refactor/split-explorer` PR (one module per tab, no behavior change) before
-PR 15. Since the file is already large, evaluate whether the split would
-reduce conflict risk before beginning the remaining UI tasks; do not make it a
-prerequisite unless the extraction can remain behavior-preserving and
-independently tested.
+The optional `refactor/split-explorer` extraction has been completed before
+PR 15. The implementation now lives under `src/components/explorer/` as
+feature modules (`component`, `view`, `editor`, `groups`, `properties`,
+`tools`, `save`, `input`, `helpers`, `tests`) instead of one module per tab,
+because the tabs share one `Explorer` state; the split is behavior-preserving.
 
 ## Release bookkeeping
 
