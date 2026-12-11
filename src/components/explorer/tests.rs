@@ -1,5 +1,6 @@
 use ratatui::{Terminal, backend::TestBackend};
 
+use super::helpers::*;
 use super::*;
 
 fn text_string(text: &Text<'_>) -> String {
