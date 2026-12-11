@@ -53,7 +53,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [x] |
 | 13 | `feat/save-as` | `S` writes to a new path and updates the session path | [x] |
 | 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [x] |
-| 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [ ] |
+| 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [x] |
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [ ] |
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [ ] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [ ] |
