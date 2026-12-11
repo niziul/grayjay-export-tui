@@ -52,7 +52,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 11 | `feat/merge-exports` | Merge subscriptions, playlists and groups from another export | [x] |
 | 12 | `feat/cache-rebuild` | Rebuild `cache_videos` / `cache_channels`, drop orphans | [x] |
 | 13 | `feat/save-as` | `S` writes to a new path and updates the session path | [x] |
-| 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [ ] |
+| 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [x] |
 | 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [ ] |
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [ ] |
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [ ] |
@@ -150,40 +150,11 @@ test: render and dismiss the discard confirmation
 - Smallest possible `App` hook (`Component::can_quit()` or a `QuitRequested`
   action).
 
-### 6–13 · completed features
+### 6–14 · completed features
 
-PRs 6–13 are marked merged in the roadmap. Their detailed implementation
+PRs 6–14 are marked merged in the roadmap. Their detailed implementation
 acceptance criteria are retained in their PRs, changelog entries, and tests;
 avoid reopening them as unfinished work unless a regression is found.
-
-### 14 · `feat/mouse-paste`
-
-The TUI event layer already represents mouse and paste events, and `Tui`
-provides opt-in mouse-capture and bracketed-paste switches. This PR must wire
-those capabilities into the running application and Explorer rather than
-reimplementing event decoding.
-
-- Enable mouse capture and bracketed paste on TUI entry; reliably disable them
-  during exit and suspension, including error paths.
-- Handle mouse-wheel scrolling in the pane under the pointer. Define behavior
-  for the list pane versus the detail pane, and avoid changing selection when
-  the pointer is over unrelated UI.
-- Define modal behavior explicitly: wheel events should scroll a modal's
-  content when it is scrollable, otherwise be ignored without changing the
-  underlying view.
-- Route paste events to the active text editor/filter/path prompt. Preserve
-  ordinary text, handle multiline input according to each editor's contract,
-  and reject or normalize control characters that could corrupt terminal input.
-- Do not interpret pasted text as keybindings. Keep paste handling separate
-  from key-event handling.
-- Tests: event-routing tests for active and inactive modes; tests for multiline
-  and control-character handling; manual verification with a mouse-enabled
-  terminal at normal and narrow sizes.
-- Remove the dead-code expectations for `mouse()` and `paste()` once they are
-  genuinely used. Keep `resume()`'s expectation only if it remains unused after
-  the lifecycle wiring is complete.
-- Definition of done: mouse and paste work without breaking keyboard-only
-  operation, terminal restoration, or modal input.
 
 ### 15 · `feat/footer-hints`
 
@@ -303,11 +274,11 @@ Screenshots / Changelog / Didn't touch**.
 
 ## Parallelism
 
-Most UI features touch `src/components/explorer.rs`, so PRs 14 and 15 should
-be implemented and integrated serially to reduce conflicts.
+Most UI features touch `src/components/explorer.rs`, so the remaining UI PRs
+(15, 18, 19) should be implemented and integrated serially to reduce conflicts.
 
 - PR16 (`src/cli.rs`, `src/main.rs`, `build.rs`) can be developed in parallel
-  with PR14 or PR15 because its primary implementation surface is separate.
+  with PR15 because its primary implementation surface is separate.
   Integrate it independently, then run the full suite on the resulting
   `master`.
 - PRs 3, 4, and 6 historically shared `src/model.rs`; they are already merged.
@@ -316,15 +287,16 @@ be implemented and integrated serially to reduce conflicts.
 
 If `explorer.rs` passes ~3500 lines after PR 12, insert an optional
 `refactor/split-explorer` PR (one module per tab, no behavior change) before
-PR 14–15. Since the file is already large, evaluate whether the split would
-reduce conflict risk before beginning both UI tasks; do not make it a prerequisite
-unless the extraction can remain behavior-preserving and independently tested.
+PR 15. Since the file is already large, evaluate whether the split would
+reduce conflict risk before beginning the remaining UI tasks; do not make it a
+prerequisite unless the extraction can remain behavior-preserving and
+independently tested.
 
 ## Release bookkeeping
 
 - `CHANGELOG.md` is added in PR 1 with `## [Unreleased]`; every user-visible PR
   appends one line.
-- PRs 0–13 are marked complete in this plan. The v0.1.1/v0.2.0 milestones were
+- PRs 0–14 are marked complete in this plan. The v0.1.1/v0.2.0 milestones were
   the original intended release sequence, not proof that either tag was created.
   Verify the actual tags and release history before deciding the next version.
 - Do not retroactively tag an old commit as the next release without checking
