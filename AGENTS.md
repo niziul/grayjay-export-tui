@@ -2,13 +2,13 @@
 
 ## Verification
 - CI (`.github/workflows/ci.yml`) uses the **nightly** toolchain; there is no `rust-toolchain` file.
-- Tests: `cargo test --locked --all-features --workspace` (70 tests in `src/config.rs`, `src/theme.rs`, `src/model.rs`, `src/components/explorer/`); focused: `cargo test <test_name>`.
+- Tests: `cargo test --locked --all-features --workspace` (81 tests in `src/config.rs`, `src/theme.rs`, `src/model.rs`, `src/components/explorer/`); focused: `cargo test <test_name>`.
 - Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
 - Baseline is clean: `fmt --check`, `clippy -D warnings`, tests and docs all pass on nightly. Run the four commands above before committing.
 
 ## Wiring
 - Single binary crate: `src/main.rs` parses CLI and loads the zip up front; `src/app.rs` runs the event/action loop; `src/tui.rs` owns the crossterm event task; `src/components.rs` defines the `Component` trait.
-- `src/components/explorer.rs` is the only component and owns all archive editing UI. It has its own `InputMode` and sends `Action::SetEditing` so `App` bypasses configured keybindings while a modal editor is open. Key handling outside `Mode::Normal` lives in Explorer, not in config. `?` opens help, `c` opens the config menu, `t` cycles themes; theme changes are session-only unless `theme` is set in config. The implementation is split under `src/components/explorer/`: `component.rs` (trait impl and event/draw routing), `view.rs` (text and modal drawing), `editor.rs`, `groups.rs`, `properties.rs`, `tools.rs`, `save.rs`, `input.rs`, and `helpers.rs`.
+- `src/components/explorer.rs` is the only component and owns all archive editing UI. It has its own `InputMode` and sends `Action::SetEditing` so `App` bypasses configured keybindings while a modal editor is open. Key handling outside `Mode::Normal` lives in Explorer, not in config. `?` opens help, `c` opens the config menu, `t` cycles themes; theme changes are session-only unless `theme` is set in config. The implementation is split under `src/components/explorer/`: `component.rs` (trait impl and event/draw routing), `view.rs` (text and modal drawing), `hints.rs` (contextual footer and empty states), `editor.rs`, `groups.rs`, `properties.rs`, `tools.rs`, `save.rs`, `input.rs`, and `helpers.rs`.
 - `src/theme.rs` builds a theme registry at first use: the four built-ins, compiled-in snapshots of known Omarchy palettes, then themes discovered from `~/.config/omarchy/themes/*/colors.toml`, with the active Omarchy palette (`~/.local/state/omarchy/current/theme`) overriding by name. `theme = "omarchy"` (or `auto`/`active`) follows the desktop; any installed theme name (e.g. `lawson-night`) selects it directly.
 - `.config/config.json5` is compiled in via `include_str!` in `src/config.rs` and merged with user config; its keybindings are Normal-mode quit/suspend only.
 

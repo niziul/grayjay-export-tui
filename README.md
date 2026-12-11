@@ -106,6 +106,11 @@ Normal mode:
 Sections: Overview, Settings, Subscriptions, Groups, History, Playlists,
 Plugins, Videos, Channels.
 
+The footer shows only the keys that apply to the current section and modal, so
+it is a safe reference while learning the UI. An empty section explains what it
+holds and the next useful action; if a filter hides every row, the list says so
+and points to `/` and `Esc` instead of looking empty.
+
 Modals handle their own keys, so configured keybindings only apply in Normal
 mode. Bracketed paste inserts text into the active editor, filter, or path
 prompt; multiline text is kept only in multiline editors, and control

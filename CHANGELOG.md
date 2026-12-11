@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format follows
   (undoable).
 - `S` saves to a new path (with `~` expansion), leaves the original file
   untouched, and keeps editing the new file.
+- The footer advertises only the actions valid for the current section and
+  modal, and empty lists explain what the section holds and what to do next.
+  A filtered-to-zero list says so instead of looking genuinely empty.
 
 ### Changed
 
