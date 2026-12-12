@@ -85,6 +85,10 @@ impl Component for Explorer {
                 }
                 return Ok(None);
             }
+            InputMode::ConfirmExternalChange => {
+                self.handle_external_change_key(key);
+                return Ok(None);
+            }
             InputMode::Filter => {
                 self.handle_filter_key(key);
                 return Ok(None);
@@ -467,6 +471,7 @@ impl Component for Explorer {
             InputMode::Editing => self.draw_editor(frame, area),
             InputMode::ConfirmDelete => self.draw_confirm(frame, area),
             InputMode::ConfirmDiscard => self.draw_confirm_discard(frame, area),
+            InputMode::ConfirmExternalChange => self.draw_confirm_external(frame, area),
             InputMode::PropertyList => self.draw_property_editor(frame, area),
             InputMode::GroupEditor => self.draw_group_editor(frame, area),
             InputMode::Filter => self.draw_filter(frame, area),

@@ -27,6 +27,10 @@ impl Explorer {
             }
             InputMode::ConfirmDelete => truncate(" y confirm · n/Esc cancel ", width),
             InputMode::ConfirmDiscard => truncate(" y confirm · n/Esc cancel ", width),
+            InputMode::ConfirmExternalChange => truncate(
+                " y overwrite · r reload from disk · n/Esc keep editing ",
+                width,
+            ),
             InputMode::PropertyList => truncate(
                 " ↑/↓ select · j/k detail · a add · e/Enter edit · x delete · Ctrl-S save · Esc close ",
                 width,

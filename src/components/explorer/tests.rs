@@ -1094,3 +1094,240 @@ fn settings_editing_uses_shared_property_editor() {
     );
     assert!(explorer.dirty);
 }
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("grayjay-export-tui-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Load a real archive from disk so the explorer records the file identity.
+fn explorer_loaded_from(path: &PathBuf) -> Explorer {
+    Explorer::new(ExportArchive::load(path).unwrap(), path.clone())
+}
+
+fn press(explorer: &mut Explorer, code: KeyCode) {
+    explorer
+        .handle_key_event(KeyEvent::new(code, KeyModifiers::empty()))
+        .unwrap();
+}
+
+/// Rewrite `path` with different, valid archive content to simulate another
+/// program saving over it.
+fn replace_on_disk(path: &PathBuf, archive: &ExportArchive) {
+    let staged = path.with_extension("external");
+    archive.save(&staged).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
+
+#[test]
+fn save_writes_and_records_the_new_file_identity() {
+    let dir = scratch_dir("save-clean");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    explorer
+        .archive
+        .subscriptions
+        .push("https://youtube.com/@new".into());
+
+    press(&mut explorer, KeyCode::Char('s'));
+
+    assert_eq!(explorer.mode, InputMode::Normal);
+    assert!(!explorer.dirty);
+    assert!(explorer.status.contains("Saved to"), "{}", explorer.status);
+    assert_eq!(
+        ExportArchive::load(&path).unwrap().subscriptions,
+        vec!["https://youtube.com/@new"]
+    );
+    // Saving twice in a row must not prompt: the stored identity is refreshed.
+    explorer.dirty = true;
+    press(&mut explorer, KeyCode::Char('s'));
+    assert_eq!(explorer.mode, InputMode::Normal);
+}
+
+#[test]
+fn save_prompts_instead_of_overwriting_an_externally_changed_archive() {
+    let dir = scratch_dir("external-save");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    explorer
+        .archive
+        .subscriptions
+        .push("https://youtube.com/@mine".into());
+
+    replace_on_disk(
+        &path,
+        &ExportArchive {
+            subscriptions: vec!["https://youtube.com/@theirs".into()],
+            ..Default::default()
+        },
+    );
+    let external = std::fs::read(&path).unwrap();
+
+    press(&mut explorer, KeyCode::Char('s'));
+
+    assert_eq!(explorer.mode, InputMode::ConfirmExternalChange);
+    let pending = explorer.pending_external.as_ref().unwrap();
+    assert_eq!(pending.path, path);
+    assert!(!pending.save_as);
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+    assert!(explorer.dirty, "in-memory edits must survive");
+    assert_eq!(
+        explorer.archive.subscriptions,
+        vec!["https://youtube.com/@mine"]
+    );
+    assert!(
+        explorer.status.contains("changed on disk"),
+        "{}",
+        explorer.status
+    );
+}
+
+#[test]
+fn external_change_prompt_can_reload_from_disk() {
+    let dir = scratch_dir("external-reload");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    explorer
+        .archive
+        .subscriptions
+        .push("https://youtube.com/@mine".into());
+    replace_on_disk(
+        &path,
+        &ExportArchive {
+            subscriptions: vec!["https://youtube.com/@theirs".into()],
+            ..Default::default()
+        },
+    );
+    press(&mut explorer, KeyCode::Char('s'));
+    assert_eq!(explorer.mode, InputMode::ConfirmExternalChange);
+
+    press(&mut explorer, KeyCode::Char('r'));
+
+    assert_eq!(explorer.mode, InputMode::Normal);
+    assert!(!explorer.dirty);
+    assert!(explorer.pending_external.is_none());
+    assert_eq!(
+        explorer.archive.subscriptions,
+        vec!["https://youtube.com/@theirs"]
+    );
+}
+
+#[test]
+fn external_change_prompt_can_keep_editing_without_touching_the_file() {
+    let dir = scratch_dir("external-cancel");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    explorer
+        .archive
+        .subscriptions
+        .push("https://youtube.com/@mine".into());
+    replace_on_disk(
+        &path,
+        &ExportArchive {
+            subscriptions: vec!["https://youtube.com/@theirs".into()],
+            ..Default::default()
+        },
+    );
+    let external = std::fs::read(&path).unwrap();
+    press(&mut explorer, KeyCode::Char('s'));
+
+    press(&mut explorer, KeyCode::Esc);
+
+    assert_eq!(explorer.mode, InputMode::Normal);
+    assert!(explorer.dirty);
+    assert!(explorer.pending_external.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+    assert_eq!(
+        explorer.archive.subscriptions,
+        vec!["https://youtube.com/@mine"]
+    );
+}
+
+#[test]
+fn confirming_overwrite_saves_and_backs_up_the_external_file() {
+    let dir = scratch_dir("external-overwrite");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    explorer
+        .archive
+        .subscriptions
+        .push("https://youtube.com/@mine".into());
+    replace_on_disk(
+        &path,
+        &ExportArchive {
+            subscriptions: vec!["https://youtube.com/@theirs".into()],
+            ..Default::default()
+        },
+    );
+    press(&mut explorer, KeyCode::Char('s'));
+
+    press(&mut explorer, KeyCode::Char('y'));
+
+    assert_eq!(explorer.mode, InputMode::Normal);
+    assert!(!explorer.dirty);
+    assert!(explorer.pending_external.is_none());
+    assert_eq!(
+        ExportArchive::load(&path).unwrap().subscriptions,
+        vec!["https://youtube.com/@mine"]
+    );
+    assert_eq!(
+        ExportArchive::load(dir.join("export.zip.bak"))
+            .unwrap()
+            .subscriptions,
+        vec!["https://youtube.com/@theirs"],
+        "the replaced file is kept as the backup"
+    );
+}
+
+#[test]
+fn save_as_to_the_same_path_is_guarded_but_a_new_path_is_not() {
+    let dir = scratch_dir("external-save-as");
+    let path = dir.join("export.zip");
+    ExportArchive::default().save(&path).unwrap();
+    let mut explorer = explorer_loaded_from(&path);
+    explorer.dirty = true;
+    replace_on_disk(
+        &path,
+        &ExportArchive {
+            subscriptions: vec!["https://youtube.com/@theirs".into()],
+            ..Default::default()
+        },
+    );
+
+    explorer.mode = InputMode::SaveAsInput;
+    explorer.save_as_buffer = path.display().to_string();
+    explorer.apply_save_as(false);
+    assert_eq!(explorer.mode, InputMode::ConfirmExternalChange);
+    assert_eq!(
+        ExportArchive::load(&path).unwrap().subscriptions,
+        vec!["https://youtube.com/@theirs"],
+        "same-path save must not overwrite"
+    );
+
+    let other = dir.join("copy.zip");
+    explorer.mode = InputMode::SaveAsInput;
+    explorer.save_as_buffer = other.display().to_string();
+    explorer.apply_save_as(false);
+
+    assert_eq!(explorer.mode, InputMode::Normal);
+    assert_eq!(explorer.path, other);
+    assert!(other.exists());
+    assert_eq!(
+        ExportArchive::load(&path).unwrap().subscriptions,
+        vec!["https://youtube.com/@theirs"],
+        "the original keeps the external content"
+    );
+}

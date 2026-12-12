@@ -545,6 +545,31 @@ impl Explorer {
         f.render_widget(text, popup);
     }
 
+    pub(super) fn draw_confirm_external(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme();
+        let popup = centered_rect(80, 26, area);
+        f.render_widget(Clear, popup);
+        let name = self
+            .pending_external
+            .as_ref()
+            .and_then(|pending| pending.path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("The archive");
+        let msg = format!(
+            "{name} changed on disk since it was loaded or last saved.\n\n[y] Overwrite    [r] Reload from disk    [n/Esc] Keep editing"
+        );
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Archive Changed ")
+            .style(Style::default().bg(theme.popup_bg).fg(theme.text))
+            .border_style(Style::default().fg(theme.error));
+        let text = Paragraph::new(msg)
+            .block(block)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: false });
+        f.render_widget(text, popup);
+    }
+
     pub(super) fn draw_confirm_discard(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme();
         let popup = centered_rect(80, 24, area);
