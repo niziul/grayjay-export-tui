@@ -126,9 +126,8 @@ pub fn discover_export(dir: &Path) -> color_eyre::Result<PathBuf> {
             .then_with(|| a.path.cmp(&b.path))
     }) else {
         bail!(
-            "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui {}\nUnencrypted .ezip backups must also be passed explicitly.",
-            dir.display(),
-            dir.join("export_2026-11-20_1531.zip").display()
+            "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui path/to/export.zip\nUnencrypted .ezip backups must also be passed explicitly.",
+            dir.display()
         );
     };
     Ok(newest.path)
@@ -269,6 +268,11 @@ mod tests {
         let error = discover_export(&dir).unwrap_err().to_string();
         assert!(error.contains("no export_*.zip"), "{error}");
         assert!(error.contains("Pass an export path explicitly"), "{error}");
+        assert!(
+            error.contains("grayjay-export-tui path/to/export.zip"),
+            "{error}"
+        );
+        assert!(!error.contains("export_2026"), "{error}");
         assert!(error.contains(".ezip"), "{error}");
     }
 
