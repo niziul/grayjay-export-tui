@@ -16,9 +16,9 @@ use crate::{
     action::Action,
     config::Config,
     model::{
-        CachedChannel, CachedVideo, ExportArchive, HistoryEntry, SubscriptionGroup,
-        format_plugin_setting_value, format_setting_value, parse_plugin_setting_value,
-        parse_setting_value,
+        CachedChannel, CachedVideo, DiskState, ExportArchive, HistoryEntry, SaveOutcome,
+        SubscriptionGroup, format_plugin_setting_value, format_setting_value,
+        parse_plugin_setting_value, parse_setting_value,
     },
     theme::{Theme, ThemeName},
     tui::Event,
@@ -98,6 +98,7 @@ enum InputMode {
     PropertyList,
     GroupEditor,
     ConfirmDiscard,
+    ConfirmExternalChange,
     Filter,
     PruneMenu,
     PruneInput,
@@ -331,6 +332,13 @@ enum DiscardTarget {
     Reload,
 }
 
+/// Save that was interrupted because the file changed on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingExternal {
+    path: PathBuf,
+    save_as: bool,
+}
+
 /// One reversible step: the archive and dirty flag before a change.
 #[derive(Debug)]
 struct UndoStep {
@@ -347,6 +355,8 @@ pub struct Explorer {
     config: Config,
     archive: ExportArchive,
     path: PathBuf,
+    /// Identity of the file when it was loaded or last saved.
+    disk_state: DiskState,
     tab_index: usize,
     list_state: ListState,
     detail_scroll: u16,
@@ -359,6 +369,7 @@ pub struct Explorer {
     group_editor: Option<GroupEditorState>,
     pending_delete: Option<DeleteTarget>,
     pending_discard: Option<DiscardTarget>,
+    pending_external: Option<PendingExternal>,
     /// Incremental filter query per tab; empty means everything is shown.
     filters: [String; Tab::ALL.len()],
     /// Display order per tab; archive order by default.
@@ -379,11 +390,13 @@ impl Explorer {
         let mut list_state = ListState::default();
         list_state.select(Some(0));
         let unparsed = archive.unparsed_count();
+        let disk_state = DiskState::capture(&path).unwrap_or_default();
         let mut explorer = Self {
             command_tx: None,
             config: Config::default(),
             archive,
             path,
+            disk_state,
             tab_index: 0,
             list_state,
             detail_scroll: 0,
@@ -396,6 +409,7 @@ impl Explorer {
             group_editor: None,
             pending_delete: None,
             pending_discard: None,
+            pending_external: None,
             filters: Default::default(),
             sort_modes: Default::default(),
             prune: None,
