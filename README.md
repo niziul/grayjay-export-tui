@@ -47,14 +47,24 @@ grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
 
 | Argument | Description |
 | --- | --- |
-| `PATH` | Path to the export zip or an unencrypted `.ezip` auto-backup. Defaults to `export_2026-11-20_1531.zip`. |
+| `PATH` | Path to the export zip or an unencrypted `.ezip` auto-backup. When omitted, the newest `export_*.zip` in the current directory is opened. |
 | `-t`, `--tick-rate <FLOAT>` | Event tick rate in ticks per second. Default `4.0`. |
 | `-F`, `--frame-rate <FLOAT>` | Render frame rate in frames per second. Default `30.0`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print version, author, and config/data paths. |
 
 `-V` also prints where configuration and data are read from, which is handy
-when a setting seems to be ignored.
+when a setting seems to be ignored, and the short build Git SHA (`unknown`
+outside a Git checkout).
+
+When `PATH` is omitted, the program searches the current directory for
+`export_*.zip` and opens the file with the newest parsed
+`export_YYYY-MM-DD_HHMM[SS]` timestamp. Files without a parseable timestamp are
+ranked by modification time only when no timestamped file exists. `.ezip`
+backups are not discovered automatically; pass one explicitly, so an encrypted
+backup is never opened implicitly. If nothing matches, the error shows how to
+pass a path. A supplied path is always used exactly as given: a missing or
+invalid file is an error, not a reason to fall back to another archive.
 
 `PATH` can be a normal Grayjay export zip or an unencrypted `.ezip` automatic
 backup. Encrypted backups, legacy encrypted headers, and unsupported `.ezip`
