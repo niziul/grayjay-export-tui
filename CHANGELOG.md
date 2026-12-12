@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Same-path saves detect an archive that changed on disk since it was loaded or
+  last saved, and offer overwrite, reload, or keep editing instead of silently
+  replacing the other program's changes.
 - Mouse-wheel scrolling for list/detail panes and scrollable modals; bracketed
   paste for text editors, filters, and path prompts with control-character
   filtering.

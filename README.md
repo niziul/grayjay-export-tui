@@ -79,6 +79,15 @@ archive is kept next to it as `.bak`. A failed write leaves the original file
 untouched. `r` reloads from disk and discards unsaved edits. Quitting and
 reloading both ask for confirmation when there are unsaved changes.
 
+The tool remembers the identity of the file it opened (size, modification time,
+and, on Unix, device, inode, and change time). If that file changed on disk
+before `s` writes to it, the save stops and asks: `y` overwrites, `r` reloads
+the file from disk, and `n`/`Esc` keeps the in-memory edits without writing.
+The check is repeated immediately before the swap, so a file that changes while
+the new archive is being staged still prompts instead of being overwritten.
+`S` to a different path is never blocked; `S` back to the current path uses the
+same guard.
+
 Entries and history rows that cannot be parsed are kept byte-for-byte instead of
 being dropped. The status bar and Overview report how many were skipped, and `s`
 stays blocked until you confirm with `Ctrl-S`; the skipped data is still written
@@ -132,6 +141,7 @@ characters are discarded:
 | `Ctrl-S` | Save multiline and JSON editors |
 | `Esc` | Cancel an edit or close an overlay |
 | `y` / `n` | Confirm or cancel a delete |
+| `y` / `r` / `n` / `Esc` | On "Archive Changed": overwrite, reload from disk, or keep editing |
 
 ## Themes
 
