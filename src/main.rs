@@ -43,10 +43,11 @@ async fn main() -> color_eyre::Result<()> {
     crate::logging::init()?;
 
     let args = Cli::parse();
-    let archive = model::ExportArchive::load(&args.path)
-        .wrap_err_with(|| format!("failed to load export from {}", args.path.display()))?;
+    let path = args.archive_path()?;
+    let archive = model::ExportArchive::load(&path)
+        .wrap_err_with(|| format!("failed to load export from {}", path.display()))?;
 
-    let mut app = App::new(args.tick_rate, args.frame_rate, archive, args.path)?;
+    let mut app = App::new(args.tick_rate, args.frame_rate, archive, path)?;
     app.run().await?;
     Ok(())
 }
