@@ -35,6 +35,10 @@ All notable changes to this project are documented here. The format follows
   (undoable).
 - `S` saves to a new path (with `~` expansion), leaves the original file
   untouched, and keeps editing the new file.
+- Omitting the archive path opens the newest `export_*.zip` in the current
+  directory, ranked by the timestamp in its name. An explicit path is never
+  replaced by a fallback, and `.ezip` backups must be passed explicitly.
+- `-V` includes the short build Git SHA, or `unknown` outside a Git checkout.
 - The footer advertises only the actions valid for the current section and
   modal, and empty lists explain what the section holds and what to do next.
   A filtered-to-zero list says so instead of looking genuinely empty.
