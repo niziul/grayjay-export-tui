@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExportArchive {
@@ -240,6 +241,84 @@ pub struct CachedChannel {
     pub extra: HashMap<String, Value>,
 }
 
+/// What the archive file looked like when it was loaded or last saved.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DiskState {
+    /// No file exists at the path.
+    #[default]
+    Missing,
+    /// A file exists; the stamp identifies that particular file.
+    Present(DiskStamp),
+}
+
+impl DiskState {
+    /// Capture the current identity of `path`.
+    pub fn capture(path: &Path) -> Result<Self> {
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(Self::Present(DiskStamp::from_metadata(&metadata))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::Missing),
+            Err(error) => {
+                Err(error).with_context(|| format!("failed to inspect {}", path.display()))
+            }
+        }
+    }
+}
+
+/// Identity of one file on disk.
+///
+/// Besides size and modification time, Unix builds include the device, inode,
+/// and change time, so a replaced file or an in-place edit is detected even
+/// when the modification time alone would look unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskStamp {
+    len: u64,
+    modified: Option<(u64, u32)>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+}
+
+impl DiskStamp {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        let modified = metadata.modified().ok().map(system_time_parts);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: metadata.len(),
+                modified,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+                modified,
+            }
+        }
+    }
+}
+
+fn system_time_parts(time: SystemTime) -> (u64, u32) {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()))
+        .unwrap_or((0, 0))
+}
+
+/// Result of a guarded save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Saved,
+    /// The file no longer matched the expected state; nothing was written.
+    ChangedOnDisk,
+}
+
 impl ExportArchive {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
@@ -349,28 +428,61 @@ impl ExportArchive {
     /// never leaves a truncated export behind.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         let path = path.as_ref();
+        let temp = self.stage(path)?;
+        self.commit(path, &temp)
+    }
+
+    /// Save only if the file still matches `expected`.
+    ///
+    /// The file is checked before staging and again immediately before the
+    /// backup and replacement, so a change made while the new zip is being
+    /// written is not silently overwritten.
+    pub fn save_checked<P: AsRef<Path>>(
+        &self,
+        path: P,
+        expected: &DiskState,
+    ) -> Result<SaveOutcome> {
+        let path = path.as_ref();
+        if DiskState::capture(path)? != *expected {
+            return Ok(SaveOutcome::ChangedOnDisk);
+        }
+        let temp = self.stage(path)?;
+        if DiskState::capture(path)? != *expected {
+            let _ = std::fs::remove_file(&temp);
+            return Ok(SaveOutcome::ChangedOnDisk);
+        }
+        self.commit(path, &temp)?;
+        Ok(SaveOutcome::Saved)
+    }
+
+    fn stage(&self, path: &Path) -> Result<PathBuf> {
         let temp = sibling_path(path, ".tmp");
+        match self.write_zip(&temp) {
+            Ok(()) => Ok(temp),
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                Err(error)
+            }
+        }
+    }
+
+    fn commit(&self, path: &Path, temp: &Path) -> Result<()> {
         let backup = sibling_path(path, ".bak");
         let backup_temp = sibling_path(&backup, ".tmp");
 
-        let result = self
-            .write_zip(&temp)
-            .and_then(|()| {
-                if path.exists() {
-                    copy_file(path, &backup_temp)?;
-                    std::fs::rename(&backup_temp, &backup).with_context(|| {
-                        format!("failed to replace the backup at {}", backup.display())
-                    })?;
-                }
-                Ok(())
-            })
-            .and_then(|()| {
-                std::fs::rename(&temp, path)
-                    .with_context(|| format!("failed to move {} into place", temp.display()))
-            });
+        let result = (|| {
+            if path.exists() {
+                copy_file(path, &backup_temp)?;
+                std::fs::rename(&backup_temp, &backup).with_context(|| {
+                    format!("failed to replace the backup at {}", backup.display())
+                })?;
+            }
+            std::fs::rename(temp, path)
+                .with_context(|| format!("failed to move {} into place", temp.display()))
+        })();
 
         if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(temp);
             let _ = std::fs::remove_file(&backup_temp);
         }
         result
@@ -1047,6 +1159,96 @@ mod tests {
         assert!(path.exists());
         assert!(!dir.file("fresh.zip.bak").exists());
         assert!(ExportArchive::load(&path).is_ok());
+    }
+
+    #[test]
+    fn checked_save_writes_when_the_file_is_unchanged() {
+        let dir = ScratchDir::new("checked-save-unchanged");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let mut archive = ExportArchive::load(&path).unwrap();
+        let stamp = DiskState::capture(&path).unwrap();
+
+        archive
+            .subscriptions
+            .push("https://youtube.com/@second".to_string());
+        let outcome = archive.save_checked(&path, &stamp).unwrap();
+
+        assert_eq!(outcome, SaveOutcome::Saved);
+        assert_eq!(ExportArchive::load(&path).unwrap().subscriptions.len(), 2);
+        assert!(!dir.file("export.zip.tmp").exists());
+    }
+
+    #[test]
+    fn checked_save_refuses_an_in_place_change() {
+        let dir = ScratchDir::new("checked-save-in-place");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let archive = ExportArchive::load(&path).unwrap();
+        let stamp = DiskState::capture(&path).unwrap();
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"external edit").unwrap();
+        drop(file);
+        let external = std::fs::read(&path).unwrap();
+
+        let outcome = archive.save_checked(&path, &stamp).unwrap();
+
+        assert_eq!(outcome, SaveOutcome::ChangedOnDisk);
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        assert!(!dir.file("export.zip.bak").exists());
+        assert!(!dir.file("export.zip.tmp").exists());
+    }
+
+    #[test]
+    fn checked_save_refuses_a_replaced_archive() {
+        let dir = ScratchDir::new("checked-save-replaced");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let archive = ExportArchive::load(&path).unwrap();
+        let stamp = DiskState::capture(&path).unwrap();
+
+        let replacement = dir.file("replacement.zip");
+        ExportArchive::default().save(&replacement).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let external = std::fs::read(&path).unwrap();
+
+        let outcome = archive.save_checked(&path, &stamp).unwrap();
+
+        assert_eq!(outcome, SaveOutcome::ChangedOnDisk);
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+    }
+
+    #[test]
+    fn checked_save_refuses_a_missing_archive() {
+        let dir = ScratchDir::new("checked-save-missing");
+        let path = dir.file("export.zip");
+        write_fixture(&path, &fixture_entries());
+        let archive = ExportArchive::load(&path).unwrap();
+        let stamp = DiskState::capture(&path).unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        let outcome = archive.save_checked(&path, &stamp).unwrap();
+
+        assert_eq!(outcome, SaveOutcome::ChangedOnDisk);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn disk_state_reports_inspection_errors() {
+        let dir = ScratchDir::new("disk-state-error");
+        let blocker = dir.file("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+
+        let error = DiskState::capture(&dir.file("blocker/child.zip")).unwrap_err();
+
+        assert!(
+            format!("{error:#}").contains("failed to inspect"),
+            "unexpected error: {error:#}"
+        );
     }
 
     #[test]
