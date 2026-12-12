@@ -55,7 +55,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 14 | `feat/mouse-paste` | Enable mouse capture and bracketed paste; implement wheel scrolling and safe paste handling | [x] |
 | 15 | `feat/footer-hints` | Complete contextual key hints and add actionable empty states across sections | [x] |
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [x] |
-| 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [ ] |
+| 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [x] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [ ] |
 | 19 | `feat/startup-logo` | Show the bundled Grayjay SVG once at startup, then continue to the normal TUI | [ ] |
 
