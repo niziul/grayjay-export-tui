@@ -230,8 +230,10 @@ the coverage instead of replacing the existing section-specific behavior.
 
 ### 19 · `feat/startup-logo`
 
-- Bundle `assets/grayjay-logo.svg` as the source artwork; the executable must
-  not read it from the user's Pictures directory at runtime.
+- Use `assets/grayjay-logo.svg` as the bundled source artwork. This file is
+  already present in the working tree; confirm it is the intended artwork and
+  include it in the feature change. The executable must use the bundled asset
+  at runtime.
 - Show the full logo once per process launch, after the archive and app
   configuration load and after `Tui::enter()` initializes the terminal. Then
   continue into the existing Explorer view with its current banner. Do not
@@ -241,9 +243,8 @@ the coverage instead of replacing the existing section-specific behavior.
   redraw it without restarting the splash timer. Do not require a keypress to
   make the normal TUI appear.
 - Render the bundled SVG through a supported terminal image protocol when
-  available. Bundle a Unicode text-art fallback as well; never depend on the
-  original file in the user's Pictures directory. Plain terminals must still
-  show a usable startup mark.
+  available. Bundle a Unicode text-art fallback as well. Plain terminals must
+  still show a usable startup mark.
 - Keep image-protocol output and terminal cleanup isolated so normal Ratatui
   drawing resumes cleanly and terminal state is restored on exit or error.
 - Tests: splash dimensions/layout and one-time transition; fallback rendering;
@@ -293,13 +294,11 @@ Screenshots / Changelog / Didn't touch**.
 
 ## Parallelism
 
-Most UI features touch `src/components/explorer.rs`, so the remaining UI PRs
-(15, 18, 19, 20) should be implemented and integrated serially to reduce conflicts.
+Most UI features touch the Explorer, so the remaining UI PRs (19 and 20)
+should be implemented and integrated serially to reduce conflicts.
 
-- PR16 (`src/cli.rs`, `src/main.rs`, `build.rs`) can be developed in parallel
-  with PR15 because its primary implementation surface is separate.
-  Integrate it independently, then run the full suite on the resulting
-  `master`.
+- PR16 (`src/cli.rs`, `src/main.rs`, `build.rs`) is already complete and can be
+  developed independently of the remaining UI work.
 - PRs 3, 4, and 6 historically shared `src/model.rs`; they are already merged.
   Do not treat them as parallel work remaining on the roadmap.
 - PR1 touched several files and was a prerequisite for the rest; it is complete.
@@ -314,7 +313,7 @@ because the tabs share one `Explorer` state; the split is behavior-preserving.
 
 - `CHANGELOG.md` is added in PR 1 with `## [Unreleased]`; every user-visible PR
   appends one line.
-- PRs 0–14 are marked complete in this plan. The v0.1.1/v0.2.0 milestones were
+- PRs 0–18 are marked complete in this plan. The v0.1.1/v0.2.0 milestones were
   the original intended release sequence, not proof that either tag was created.
   Verify the actual tags and release history before deciding the next version.
 - Do not retroactively tag an old commit as the next release without checking
