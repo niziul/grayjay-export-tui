@@ -46,6 +46,7 @@ impl Explorer {
                         .extend(text.chars().filter(char::is_ascii_digit));
                 }
             }
+            InputMode::CommandPalette => self.handle_palette_paste(text),
             _ => {}
         }
     }

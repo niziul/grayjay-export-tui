@@ -312,6 +312,10 @@ impl Explorer {
             ),
             row("c", "config menu (theme and property editors)"),
             row("t", "cycle color theme"),
+            row(
+                ": / Ctrl-P",
+                "search commands valid in this section or modal",
+            ),
             row("? / F1", "show this help"),
             row("q / Ctrl-C", "quit (confirms if dirty)"),
             Line::from(""),

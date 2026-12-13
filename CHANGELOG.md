@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `Ctrl-P` opens a searchable command palette from any mode, and `:` opens it
+  from Normal mode. It fuzzy-matches available commands and runs them through
+  the same handlers as their keybindings.
 - Same-path saves detect an archive that changed on disk since it was loaded or
   last saved, and offer overwrite, reload, or keep editing instead of silently
   replacing the other program's changes.

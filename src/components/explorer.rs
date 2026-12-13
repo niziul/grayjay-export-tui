@@ -24,6 +24,7 @@ use crate::{
     tui::Event,
 };
 mod component;
+mod palette;
 mod view;
 
 mod editor;
@@ -106,6 +107,7 @@ enum InputMode {
     SaveAsInput,
     Help,
     ConfigMenu,
+    CommandPalette,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -383,6 +385,9 @@ pub struct Explorer {
     theme_name: ThemeName,
     help_scroll: u16,
     config_menu_selected: usize,
+    palette_query: String,
+    palette_selected: usize,
+    palette_prior_mode: Option<InputMode>,
 }
 
 impl Explorer {
@@ -420,6 +425,9 @@ impl Explorer {
             theme_name: ThemeName::default(),
             help_scroll: 0,
             config_menu_selected: 0,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_prior_mode: None,
         };
         if unparsed > 0 {
             explorer.set_status(format!(

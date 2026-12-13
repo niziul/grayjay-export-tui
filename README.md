@@ -118,6 +118,7 @@ Normal mode:
 | `c` | Config menu (theme, settings editors, paths) |
 | `t` | Cycle color theme |
 | `p` | Edit plugin settings (Plugins) or open the prune menu (History) |
+| `Ctrl-P` / `:` | Search and run commands valid for the current section or modal |
 | `?` / `F1` | Help |
 | `q` / `Ctrl-C` | Quit (confirms unsaved changes) |
 | `Ctrl-Z` | Suspend |
@@ -130,8 +131,10 @@ it is a safe reference while learning the UI. An empty section explains what it
 holds and the next useful action; if a filter hides every row, the list says so
 and points to `/` and `Esc` instead of looking empty.
 
-Modals handle their own keys, so configured keybindings only apply in Normal
-mode. Bracketed paste inserts text into the active editor, filter, or path
+The command palette works in every mode; `:` opens it from Normal mode and
+`Ctrl-P` also opens it from modals. It lists only commands valid in the current
+context. Modals handle their own keys, so configured keybindings only apply in
+Normal mode. Bracketed paste inserts text into the active editor, filter, or path
 prompt; multiline text is kept only in multiline editors, and control
 characters are discarded:
 
