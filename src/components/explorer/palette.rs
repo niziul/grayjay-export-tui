@@ -705,11 +705,17 @@ impl Explorer {
                         Style::default().fg(theme.text).bg(bg),
                     ));
                 }
-                if label_end < command.label.len() {
+                let truncated = label_end < command.label.len();
+                if truncated {
                     spans.push(Span::styled("…", Style::default().fg(theme.text).bg(bg)));
                 }
                 if !keys.is_empty() {
-                    spans.push(Span::raw("  "));
+                    let shown_width = label_width + usize::from(truncated);
+                    let padding = label_budget.saturating_sub(shown_width);
+                    if padding > 0 {
+                        spans.push(Span::raw(" ".repeat(padding)));
+                    }
+                    spans.push(Span::raw(" "));
                     spans.push(Span::styled(keys, Style::default().fg(theme.muted).bg(bg)));
                 }
                 Line::from(spans)
@@ -915,5 +921,40 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(rendered.contains("Command"));
+    }
+
+    #[test]
+    fn key_hints_align_to_the_right_edge() {
+        let mut explorer = open_on_subscriptions();
+        explorer.open_palette();
+        explorer.palette_query = "save".into();
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| explorer.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        let archive = rows
+            .iter()
+            .find(|row| row.contains("save archive"))
+            .unwrap();
+        let forced = rows
+            .iter()
+            .find(|row| row.contains("save with unparsed data"))
+            .unwrap();
+        let archive_label_end = archive.find("save archive").unwrap() + "save archive".len();
+        let archive_hint = archive_label_end + archive[archive_label_end..].find('s').unwrap();
+        let forced_hint = forced.find("Ctrl-S").unwrap();
+        let archive_hint_end = Line::raw(&archive[..archive_hint]).width() + Line::raw("s").width();
+        let forced_hint_end =
+            Line::raw(&forced[..forced_hint]).width() + Line::raw("Ctrl-S").width();
+        assert_eq!(archive_hint_end, forced_hint_end);
     }
 }
