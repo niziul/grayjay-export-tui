@@ -33,6 +33,18 @@ impl Component for Explorer {
     }
 
     fn handle_key_event(&mut self, key: KeyEvent) -> color_eyre::Result<Option<Action>> {
+        if self.mode != InputMode::CommandPalette
+            && ((key.code == KeyCode::Char('p') && key.modifiers.contains(KeyModifiers::CONTROL))
+                || (self.mode == InputMode::Normal
+                    && key.code == KeyCode::Char(':')
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)))
+        {
+            self.open_palette();
+            return Ok(None);
+        }
+        if self.mode == InputMode::CommandPalette {
+            return self.handle_palette_key(key);
+        }
         match self.mode {
             InputMode::Editing => {
                 self.handle_edit_key(key);
@@ -125,7 +137,7 @@ impl Component for Explorer {
                 self.handle_config_menu_key(key);
                 return Ok(None);
             }
-            InputMode::Normal => {}
+            InputMode::Normal | InputMode::CommandPalette => {}
         }
 
         match key.code {
@@ -481,6 +493,7 @@ impl Component for Explorer {
             InputMode::SaveAsInput => self.draw_save_as_input(frame, area),
             InputMode::Help => self.draw_help(frame, area),
             InputMode::ConfigMenu => self.draw_config_menu(frame, area),
+            InputMode::CommandPalette => self.draw_palette(frame, area),
             InputMode::Normal => {}
         }
 

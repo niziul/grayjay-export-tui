@@ -58,6 +58,10 @@ impl Explorer {
                 " ↑/↓ select · Enter open · t cycle theme · ←/→ theme · Esc/q close ",
                 width,
             ),
+            InputMode::CommandPalette => truncate(
+                " type to search · ↑/↓ select · Enter run · Esc cancel ",
+                width,
+            ),
         }
     }
 
@@ -128,12 +132,13 @@ impl Explorer {
         };
         let general = "u undo · m merge · R caches";
         let full = format!(
-            " {nav}{filter_sort}{actions} · {general} · s save · S save as · r reload · c config · t theme · ? help · q quit "
+            " {nav}{filter_sort}{actions} · {general} · s save · S save as · r reload · c config · t theme · :/Ctrl-P palette · ? help · q quit "
         );
-        let medium = format!(" {nav}{filter_sort}{actions} · s save · ? help · q quit ");
+        let medium =
+            format!(" {nav}{filter_sort}{actions} · s save · :/Ctrl-P palette · ? help · q quit ");
         let compact = match tab {
             Tab::Overview => String::new(),
-            _ => format!(" {actions} · s save · ? help · q quit "),
+            _ => format!(" {actions} · s save · :/Ctrl-P palette · ? help · q quit "),
         };
         let minimal = match tab {
             Tab::Overview => " ←/→ sections · ↑/↓ scroll · s save · ? help · q quit ".to_string(),
