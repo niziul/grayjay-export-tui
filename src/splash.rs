@@ -213,7 +213,7 @@ fn rasterize_svg() -> Option<image::DynamicImage> {
     Some(image::DynamicImage::ImageRgba8(rgba))
 }
 
-fn render(
+pub(crate) fn render(
     frame: &mut ratatui::Frame<'_>,
     panel: Rect,
     image: &mut Option<StatefulProtocol>,
