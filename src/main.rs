@@ -12,6 +12,7 @@ mod config;
 mod errors;
 mod logging;
 mod model;
+mod splash;
 mod theme;
 mod tui;
 
@@ -43,7 +44,31 @@ async fn main() -> color_eyre::Result<()> {
     crate::logging::init()?;
 
     let args = Cli::parse();
-    let path = args.archive_path()?;
+    let path = if let Some(path) = args.path.clone() {
+        path
+    } else {
+        let cwd = std::env::current_dir()?;
+        match cli::discover_export_option(&cwd)? {
+            Some(path) => path,
+            None => {
+                let config = config::Config::new()?;
+                let theme = theme::Theme::new(config.theme_name());
+                let mut tui = tui::Tui::new()?
+                    .tick_rate(args.tick_rate)
+                    .frame_rate(args.frame_rate);
+                tui.enter()?;
+                tui.stop()?;
+                let selected = splash::select_export(&mut tui.terminal, theme);
+                let exit = tui.exit();
+                let selected = selected?;
+                exit?;
+                let Some(selected) = selected else {
+                    return Ok(());
+                };
+                selected
+            }
+        }
+    };
     let archive = model::ExportArchive::load(&path)
         .wrap_err_with(|| format!("failed to load export from {}", path.display()))?;
 

@@ -7,6 +7,10 @@ videos, channels, and plugin/archive settings.
 Written in Rust with [ratatui](https://ratatui.rs), it loads the export zip up
 front, edits it in memory, and writes it back in place.
 
+When no archive path is provided, the app opens the newest `export_*.zip` in
+the current directory. If none is found, a welcome menu lets you enter an
+archive path. Passing a path opens that archive directly.
+
 ## Features
 
 - Browse every collection in the export from a tabbed interface.

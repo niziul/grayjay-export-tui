@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A themed startup menu that prompts for an archive path when no
+  `export_*.zip` is found in the current directory.
 - `Ctrl-P` opens a searchable command palette from any mode, and `:` opens it
   from Normal mode. It fuzzy-matches available commands and runs them through
   the same handlers as their keybindings.
