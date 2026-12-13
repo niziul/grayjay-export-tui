@@ -57,7 +57,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [x] |
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [x] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [x] |
-| 19 | `feat/startup-logo` | Show the bundled Grayjay SVG once at startup, then continue to the normal TUI | [ ] |
+| 19 | `feat/startup-logo` | Show the bundled Grayjay SVG in a themed welcome menu when no export is discovered | [ ] |
 | 20 | `feat/plugin-catalog-import` | Browse the live Grayjay plugin catalog and import selected plugins into an archive | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
@@ -234,25 +234,28 @@ the coverage instead of replacing the existing section-specific behavior.
   already present in the working tree; confirm it is the intended artwork and
   include it in the feature change. The executable must use the bundled asset
   at runtime.
-- Show the full logo once per process launch, after the archive and app
-  configuration load and after `Tui::enter()` initializes the terminal. Then
-  continue into the existing Explorer view with its current banner. Do not
-  show the full logo in Overview, empty collections, or later redraws.
-- Center and scale the logo to the available terminal area. Dismiss after a
-  brief, documented interval or on an early keypress; resize events should
-  redraw it without restarting the splash timer. Do not require a keypress to
-  make the normal TUI appear.
+- With an explicit archive path, load it directly and skip the welcome menu.
+  Without a path, keep newest `export_*.zip` discovery and open that archive
+  directly when found. Only when none is found, enter the themed welcome menu.
+- The no-export welcome menu offers Open Export and Quit. Open Export prompts
+  for a relative or absolute archive path; missing paths can be corrected in
+  the prompt. After loading, continue into the existing Explorer view with its
+  current banner.
+- Center and scale the logo in the welcome panel. Do not show the welcome panel
+  in Overview, empty collections, or later redraws.
 - Render the bundled SVG through a supported terminal image protocol when
   available. Bundle a Unicode text-art fallback as well. Plain terminals must
   still show a usable startup mark.
 - Keep image-protocol output and terminal cleanup isolated so normal Ratatui
   drawing resumes cleanly and terminal state is restored on exit or error.
-- Tests: splash dimensions/layout and one-time transition; fallback rendering;
-  early dismissal; resize; normal TUI and existing banner after dismissal.
-  Manually verify in a graphics-capable terminal and a plain terminal.
+- Tests: optional discovery returns no-match separately from read errors;
+  newest discovery and explicit paths remain unchanged; welcome selection,
+  quit, path correction, and startup routing. Manually verify graphics and
+  plain terminals, explicit paths, discovered exports, and the no-export flow.
 - Add the startup behavior to the README and a changelog entry.
-- Definition of done: startup displays the logo once, then the existing TUI
-  behaves as before and the terminal is restored correctly on exit.
+- Definition of done: explicit and discovered paths open directly; when no
+  export is found, users can select an archive from the welcome menu, then the
+  existing TUI behaves as before and terminal state is restored on exit.
 
 ### 20 · `feat/plugin-catalog-import`
 

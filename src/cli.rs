@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use clap::Parser;
-use color_eyre::eyre::{WrapErr, bail};
+use color_eyre::eyre::WrapErr;
 
 use crate::config::{get_config_dir, get_data_dir};
 
@@ -29,14 +29,6 @@ pub struct Cli {
     /// Frame rate, i.e. number of frames per second
     #[arg(short = 'F', long, value_name = "FLOAT", default_value_t = 30.0)]
     pub frame_rate: f64,
-}
-
-impl Cli {
-    /// The archive to open: the explicit path, or the newest discoverable
-    /// export in the current directory.
-    pub fn archive_path(&self) -> color_eyre::Result<PathBuf> {
-        resolve_archive_path(self.path.as_deref())
-    }
 }
 
 const VERSION_MESSAGE: &str = env!("CARGO_PKG_VERSION");
@@ -66,6 +58,7 @@ fn short_git_sha(sha: Option<&str>) -> String {
 }
 
 /// Resolve a supplied path unchanged, or discover an export when it is omitted.
+#[cfg(test)]
 pub fn resolve_archive_path(path: Option<&Path>) -> color_eyre::Result<PathBuf> {
     match path {
         Some(path) => Ok(path.to_path_buf()),
@@ -84,7 +77,16 @@ pub fn resolve_archive_path(path: Option<&Path>) -> color_eyre::Result<PathBuf> 
 /// candidates but only fall back to modification time, after every file with a
 /// parsed timestamp. Non-matching files and `.ezip` backups are ignored, so an
 /// encrypted backup is never opened implicitly.
+#[cfg(test)]
 pub fn discover_export(dir: &Path) -> color_eyre::Result<PathBuf> {
+    discover_export_option(dir)?.ok_or_else(|| color_eyre::eyre::eyre!(
+        "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui path/to/export.zip\nUnencrypted .ezip backups must also be passed explicitly.",
+        dir.display()
+    ))
+}
+
+/// Return the newest matching export, or `None` when the directory has no match.
+pub fn discover_export_option(dir: &Path) -> color_eyre::Result<Option<PathBuf>> {
     let entries = fs::read_dir(dir)
         .wrap_err_with(|| format!("failed to read directory {}", dir.display()))?;
 
@@ -120,17 +122,12 @@ pub fn discover_export(dir: &Path) -> color_eyre::Result<PathBuf> {
         });
     }
 
-    let Some(newest) = candidates.into_iter().max_by(|a, b| {
+    let newest = candidates.into_iter().max_by(|a, b| {
         candidate_key(a)
             .cmp(&candidate_key(b))
             .then_with(|| a.path.cmp(&b.path))
-    }) else {
-        bail!(
-            "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui path/to/export.zip\nUnencrypted .ezip backups must also be passed explicitly.",
-            dir.display()
-        );
-    };
-    Ok(newest.path)
+    });
+    Ok(newest.map(|candidate| candidate.path))
 }
 
 struct Candidate {
@@ -274,6 +271,14 @@ mod tests {
         );
         assert!(!error.contains("export_2026"), "{error}");
         assert!(error.contains(".ezip"), "{error}");
+    }
+
+    #[test]
+    fn optional_discovery_returns_none_when_no_export_matches() {
+        let dir = scratch("optional-empty");
+        touch(&dir, "backup.zip", 100);
+        touch(&dir, "export_2026-01-01_1200.ezip", 200);
+        assert_eq!(discover_export_option(&dir).unwrap(), None);
     }
 
     #[test]
