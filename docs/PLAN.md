@@ -57,7 +57,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 16 | `chore/cli-ergonomics` | Git SHA in `-V`; discover the newest matching export when no path is supplied | [x] |
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [x] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [x] |
-| 19 | `feat/startup-logo` | Show the bundled Grayjay SVG in a themed welcome menu when no export is discovered | [ ] |
+| 19 | `feat/startup-logo` | Show the bundled Grayjay SVG in a themed welcome menu when no export is discovered | [x] |
 | 20 | `feat/plugin-catalog-import` | Browse the live Grayjay plugin catalog and import selected plugins into an archive | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
@@ -244,8 +244,8 @@ the coverage instead of replacing the existing section-specific behavior.
 - Center and scale the logo in the welcome panel. Do not show the welcome panel
   in Overview, empty collections, or later redraws.
 - Render the bundled SVG through a supported terminal image protocol when
-  available. Bundle a Unicode text-art fallback as well. Plain terminals must
-  still show a usable startup mark.
+  available. Do not render an ASCII fallback; the welcome menu remains usable
+  when the terminal does not support images.
 - Keep image-protocol output and terminal cleanup isolated so normal Ratatui
   drawing resumes cleanly and terminal state is restored on exit or error.
 - Tests: optional discovery returns no-match separately from read errors;
