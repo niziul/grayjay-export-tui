@@ -857,6 +857,30 @@ fn base_view_renders_banner_and_themed_title() {
 }
 
 #[test]
+fn startup_welcome_renders_menu_at_120_by_30() {
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let theme = Theme::new(ThemeName::MIDNIGHT);
+    terminal
+        .draw(|frame| {
+            crate::splash::render(frame, frame.area(), &mut None, 0, theme);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rendered = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Grayjay · welcome"));
+    assert!(rendered.contains("Open Export"));
+    assert!(rendered.contains("Quit"));
+}
+
+#[test]
 fn empty_sections_render_an_actionable_explanation() {
     for (tab, expected) in [
         (Tab::Settings, "No settings properties"),
