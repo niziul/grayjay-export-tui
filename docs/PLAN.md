@@ -58,6 +58,7 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` merged.
 | 17 | `fix/external-change-guard` | Detect changes to the opened archive and prevent silent overwrite | [x] |
 | 18 | `feat/command-palette` | Search and run context-valid actions from a keyboard palette | [x] |
 | 19 | `feat/startup-logo` | Show the bundled Grayjay SVG once at startup, then continue to the normal TUI | [ ] |
+| 20 | `feat/plugin-catalog-import` | Browse the live Grayjay plugin catalog and import selected plugins into an archive | [ ] |
 
 Order rationale: tests before model changes (2 → 3, 4), undo before destructive
 features (8 → 9, 10), atomic save before save-as (3 → 13), and safety before
@@ -252,6 +253,24 @@ the coverage instead of replacing the existing section-specific behavior.
 - Definition of done: startup displays the logo once, then the existing TUI
   behaves as before and the terminal is restored correctly on exit.
 
+### 20 · `feat/plugin-catalog-import`
+
+- Add a catalog view within the Plugins tab, switched from the archive plugin
+  view. Fetch catalog data when requested and provide a refresh action.
+- Show catalog entry names and descriptions. Fetch the selected entries' config
+  JSON to obtain their canonical plugin IDs and source URLs.
+- Support selecting multiple entries and importing them explicitly. Add each as
+  `ID → source URL`, initialize its settings map empty, and skip IDs already in
+  the archive with an imported/skipped count.
+- Catalog browsing and selection do not dirty the archive. A successful import
+  creates an undo snapshot and marks the archive dirty; canceling or failed
+  fetches leave it unchanged.
+- Tests: catalog and manifest parsing, malformed/missing fields, multi-select
+  import, duplicate IDs, empty settings, undo, cancel, and fetch failures. Manually
+  verify switching views and loading, empty, and error states.
+- Update the README and changelog. Definition of done: users can review and
+  import selected catalog plugins without losing existing archive entries.
+
 ## Per-PR routine
 
 ```sh
@@ -268,14 +287,14 @@ gh pr create --fill --base master
 gh pr merge --rebase --delete-branch
 ```
 
-UI PRs (5, 7, 9, 14, 15, 18, 19) also attach a 120×30 tmux capture and render tests in
+UI PRs (5, 7, 9, 14, 15, 18, 19, 20) also attach a 120×30 tmux capture and render tests in
 `explorer.rs`'s test module. PR bodies use **What / Why / How tested /
 Screenshots / Changelog / Didn't touch**.
 
 ## Parallelism
 
 Most UI features touch `src/components/explorer.rs`, so the remaining UI PRs
-(15, 18, 19) should be implemented and integrated serially to reduce conflicts.
+(15, 18, 19, 20) should be implemented and integrated serially to reduce conflicts.
 
 - PR16 (`src/cli.rs`, `src/main.rs`, `build.rs`) can be developed in parallel
   with PR15 because its primary implementation surface is separate.
