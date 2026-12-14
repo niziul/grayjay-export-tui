@@ -1,5 +1,6 @@
 //! Startup welcome view, following the centered-panel layout used by Tuxedo.
 
+use crate::config::expand_home;
 use crate::theme::Theme;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
@@ -15,18 +16,6 @@ const SVG: &[u8] = include_bytes!("../assets/grayjay-logo.svg");
 pub const WIDTH: u16 = 64;
 pub const HEIGHT: u16 = 32 / 2;
 const CHOICES: &[&str] = &["Open Export", "Quit"];
-
-fn expand_home(path: &str) -> PathBuf {
-    if (path == "~" || path.starts_with("~/") || path.starts_with("~\\"))
-        && let Some(home) = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
-    {
-        if path == "~" {
-            return home;
-        }
-        return home.join(&path[2..]);
-    }
-    PathBuf::from(path)
-}
 
 fn prompt_path(
     terminal: &mut ratatui::DefaultTerminal,
@@ -324,10 +313,10 @@ mod tests {
 
     #[test]
     fn home_expansion_handles_tilde_forms_only() {
-        let home = directories::UserDirs::new()
-            .unwrap()
-            .home_dir()
-            .to_path_buf();
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
+            .unwrap();
         assert_eq!(expand_home("~"), home);
         assert_eq!(
             expand_home("~/Downloads/export.zip"),
