@@ -856,28 +856,50 @@ fn base_view_renders_banner_and_themed_title() {
     assert!(rendered.contains("Overview"), "tabs missing");
 }
 
-#[test]
-fn startup_welcome_renders_menu_at_120_by_30() {
-    let backend = TestBackend::new(120, 30);
+fn render_welcome(width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
     let theme = Theme::new(ThemeName::MIDNIGHT);
     terminal
         .draw(|frame| {
-            crate::splash::render(frame, frame.area(), &mut None, 0, theme);
+            crate::splash::render(
+                frame,
+                crate::splash::welcome_panel(frame.area()),
+                &mut None,
+                0,
+                theme,
+            );
         })
         .unwrap();
     let buffer = terminal.backend().buffer();
-    let rendered = (0..buffer.area.height)
+    (0..buffer.area.height)
         .map(|y| {
             (0..buffer.area.width)
                 .map(|x| buffer[(x, y)].symbol())
                 .collect::<String>()
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[test]
+fn startup_welcome_renders_a_centered_menu() {
+    let rendered = render_welcome(120, 30);
     assert!(rendered.contains("Grayjay · welcome"));
-    assert!(rendered.contains("Open Export"));
+    assert!(rendered.contains("› Open Export"));
     assert!(rendered.contains("Quit"));
+    let top = rendered.lines().nth(7).unwrap();
+    assert!(
+        top.starts_with(&" ".repeat(28)) && top.contains("┌"),
+        "panel is not centered: {top:?}"
+    );
+}
+
+#[test]
+fn startup_welcome_stays_usable_in_a_narrow_terminal() {
+    let rendered = render_welcome(40, 12);
+    assert!(rendered.contains("Open Export"), "{rendered}");
+    assert!(rendered.contains("Quit"), "{rendered}");
 }
 
 #[test]
