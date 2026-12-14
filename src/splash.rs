@@ -2,20 +2,72 @@
 
 use crate::config::expand_home;
 use crate::theme::Theme;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use ratatui_image::{Resize, StatefulImage, picker::Picker, protocol::StatefulProtocol};
 use std::{fs, path::PathBuf, time::Duration};
 
 const SVG: &[u8] = include_bytes!("../assets/grayjay-logo.svg");
 pub const WIDTH: u16 = 64;
-pub const HEIGHT: u16 = 32 / 2;
+/// Panel height in cells; the logo is capped separately because image protocols
+/// may use two pixels per cell.
+pub const HEIGHT: u16 = 16;
+/// Halfblocks/kitty pickers stretch the logo over two vertical pixels per cell.
+const LOGO_MAX_COLUMNS: u16 = 56 / 2;
+const LOGO_MAX_ROWS: u16 = 24 / 2;
 const CHOICES: &[&str] = &["Open Export", "Quit"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Nothing,
+    Select(usize),
+    Open,
+    Quit,
+}
+
+fn menu_action(key: &KeyEvent, selected: usize) -> MenuAction {
+    if key.kind != KeyEventKind::Press {
+        return MenuAction::Nothing;
+    }
+    match key.code {
+        KeyCode::Up | KeyCode::Char('h') => MenuAction::Select(selected.saturating_sub(1)),
+        KeyCode::Down | KeyCode::Char('l') => {
+            MenuAction::Select((selected + 1).min(CHOICES.len() - 1))
+        }
+        KeyCode::Enter if selected == 0 => MenuAction::Open,
+        KeyCode::Enter => MenuAction::Quit,
+        KeyCode::Char('q') | KeyCode::Esc => MenuAction::Quit,
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => MenuAction::Quit,
+        _ => MenuAction::Nothing,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PathSubmission {
+    Open(PathBuf),
+    Error(String),
+}
+
+fn submit_path(input: &str) -> PathSubmission {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return PathSubmission::Error("Type an archive path first.".into());
+    }
+    let path = expand_home(trimmed);
+    if path.is_file() {
+        PathSubmission::Open(path)
+    } else {
+        PathSubmission::Error(format!(
+            "File not found: {}. Enter another path:",
+            path.display()
+        ))
+    }
+}
 
 fn prompt_path(
     terminal: &mut ratatui::DefaultTerminal,
@@ -36,26 +88,28 @@ fn prompt_path(
                 .border_style(Style::default().fg(theme.border));
             let inner = block.inner(panel);
             frame.render_widget(block, panel);
+            // Keep the cursor visible in a panel narrower than a full path by
+            // scrolling the text, leaving one cell for the cursor itself.
+            let visible_width = usize::from(inner.width.saturating_sub(1)).max(1);
+            let offset = cursor.saturating_sub(visible_width);
+            let visible: String = input.chars().skip(offset).take(visible_width + 1).collect();
             let lines = vec![
                 Line::raw(""),
                 Line::from(if input.is_empty() {
-                    Span::styled(
-                        "./export_2026-12-13_1200.zip",
-                        Style::default().fg(theme.muted),
-                    )
+                    Span::styled("path/to/export.zip", Style::default().fg(theme.muted))
                 } else {
-                    Span::styled(input.clone(), Style::default().fg(theme.text))
+                    Span::styled(visible, Style::default().fg(theme.text))
                 }),
                 Line::raw(""),
                 Line::raw(message.clone()),
             ];
             frame.render_widget(
-                Paragraph::new(lines).style(Style::default().fg(theme.text).bg(theme.popup_bg)),
+                Paragraph::new(lines)
+                    .style(Style::default().fg(theme.text).bg(theme.popup_bg))
+                    .wrap(Wrap { trim: false }),
                 inner,
             );
-            let cursor_x = inner
-                .x
-                .saturating_add(cursor.min(usize::from(inner.width.saturating_sub(1))) as u16);
+            let cursor_x = inner.x.saturating_add((cursor - offset) as u16);
             frame.set_cursor_position(Position::new(cursor_x, inner.y.saturating_add(1)));
         })?;
         if event::poll(Duration::from_millis(100))? {
@@ -66,14 +120,10 @@ fn prompt_path(
                 }
                 Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                     KeyCode::Esc => return Ok(None),
-                    KeyCode::Enter => {
-                        let path = expand_home(input.trim());
-                        if path.is_file() {
-                            return Ok(Some(path));
-                        }
-                        message =
-                            format!("File not found: {}. Enter another path:", path.display());
-                    }
+                    KeyCode::Enter => match submit_path(&input) {
+                        PathSubmission::Open(path) => return Ok(Some(path)),
+                        PathSubmission::Error(text) => message = text,
+                    },
                     KeyCode::Backspace => delete_before_cursor(&mut input, &mut cursor),
                     KeyCode::Delete => delete_at_cursor(&mut input, cursor),
                     KeyCode::Left => cursor = cursor.saturating_sub(1),
@@ -173,6 +223,10 @@ fn common_prefix<'a>(left: &'a str, right: &'a str) -> &'a str {
     &left[..len]
 }
 
+pub(crate) fn welcome_panel(area: Rect) -> Rect {
+    centered(area, WIDTH, HEIGHT)
+}
+
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
@@ -236,8 +290,8 @@ pub(crate) fn render(
             StatefulImage::default().resize(Resize::Scale(None)),
             centered(
                 parts[0],
-                parts[0].width.min(56 / 2),
-                parts[0].height.min(24 / 2),
+                parts[0].width.min(LOGO_MAX_COLUMNS),
+                parts[0].height.min(LOGO_MAX_ROWS),
             ),
             protocol,
         );
@@ -275,34 +329,38 @@ pub fn select_export(
         let picker = Picker::from_query_stdio().ok()?;
         Some(picker.new_resize_protocol(svg))
     });
+    let mut redraw = true;
     loop {
-        terminal.draw(|frame| {
-            render(
-                frame,
-                centered(frame.area(), WIDTH, HEIGHT),
-                &mut image,
-                selected,
-                theme,
-            )
-        })?;
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            match key.code {
-                KeyCode::Up | KeyCode::Char('h') => selected = selected.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('l') => {
-                    selected = (selected + 1).min(CHOICES.len() - 1)
+        if redraw {
+            terminal.draw(|frame| {
+                render(
+                    frame,
+                    welcome_panel(frame.area()),
+                    &mut image,
+                    selected,
+                    theme,
+                )
+            })?;
+            redraw = false;
+        }
+        if !event::poll(Duration::from_millis(250))? {
+            continue;
+        }
+        match event::read()? {
+            Event::Key(key) => match menu_action(&key, selected) {
+                MenuAction::Select(next) => {
+                    if next != selected {
+                        selected = next;
+                        redraw = true;
+                    }
                 }
-                KeyCode::Enter => {
-                    return if selected == 0 {
-                        prompt_path(terminal, theme)
-                    } else {
-                        Ok(None)
-                    };
-                }
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
-                _ => {}
-            }
+                MenuAction::Open => return prompt_path(terminal, theme),
+                MenuAction::Quit => return Ok(None),
+                MenuAction::Nothing => {}
+            },
+            // The panel is centered, so a resize has to redraw it.
+            Event::Resize(..) => redraw = true,
+            _ => {}
         }
     }
 }
@@ -325,6 +383,81 @@ mod tests {
         assert_eq!(
             expand_home("~someone/export.zip"),
             PathBuf::from("~someone/export.zip")
+        );
+    }
+
+    #[test]
+    fn menu_keys_select_open_or_quit() {
+        let press = |code| KeyEvent::new(code, KeyModifiers::empty());
+        assert_eq!(menu_action(&press(KeyCode::Down), 0), MenuAction::Select(1));
+        assert_eq!(
+            menu_action(&press(KeyCode::Char('l')), 0),
+            MenuAction::Select(1)
+        );
+        assert_eq!(
+            menu_action(&press(KeyCode::Up), 1),
+            MenuAction::Select(0),
+            "selection cannot move above the first item"
+        );
+        assert_eq!(
+            menu_action(&press(KeyCode::Char('h')), 0),
+            MenuAction::Select(0)
+        );
+        assert_eq!(
+            menu_action(&press(KeyCode::Down), 1),
+            MenuAction::Select(1),
+            "selection cannot move past the last item"
+        );
+        assert_eq!(menu_action(&press(KeyCode::Enter), 0), MenuAction::Open);
+        assert_eq!(menu_action(&press(KeyCode::Enter), 1), MenuAction::Quit);
+        assert_eq!(menu_action(&press(KeyCode::Char('q')), 0), MenuAction::Quit);
+        assert_eq!(menu_action(&press(KeyCode::Esc), 1), MenuAction::Quit);
+        assert_eq!(
+            menu_action(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 0),
+            MenuAction::Quit
+        );
+        let release =
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::empty(), KeyEventKind::Release);
+        assert_eq!(menu_action(&release, 0), MenuAction::Nothing);
+    }
+
+    #[test]
+    fn path_submission_requires_a_file_and_allows_correction() {
+        assert!(matches!(
+            submit_path("   "),
+            PathSubmission::Error(message) if message.contains("Type an archive path")
+        ));
+
+        let dir = std::env::temp_dir().join(format!("grayjay-submit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("export.zip");
+        std::fs::write(&archive, b"").unwrap();
+
+        let missing = submit_path(&dir.join("missing.zip").display().to_string());
+        assert!(matches!(
+            &missing,
+            PathSubmission::Error(message)
+                if message.contains("File not found") && message.contains("missing.zip")
+        ));
+
+        assert_eq!(
+            submit_path(&format!(" {} ", archive.display())),
+            PathSubmission::Open(archive.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn welcome_panel_is_centered_and_clamped_to_the_terminal() {
+        assert_eq!(
+            welcome_panel(Rect::new(0, 0, 120, 30)),
+            Rect::new(28, 7, WIDTH, HEIGHT)
+        );
+        assert_eq!(
+            welcome_panel(Rect::new(0, 0, 40, 10)),
+            Rect::new(0, 0, 40, 10),
+            "a small terminal shrinks the panel instead of overflowing"
         );
     }
 
