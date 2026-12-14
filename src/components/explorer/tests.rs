@@ -885,7 +885,8 @@ fn render_welcome(width: u16, height: u16) -> String {
 #[test]
 fn startup_welcome_renders_a_centered_menu() {
     let rendered = render_welcome(120, 30);
-    assert!(rendered.contains("Grayjay · welcome"));
+    let expected_title = format!("Grayjay Export v{} · welcome", env!("CARGO_PKG_VERSION"));
+    assert!(rendered.contains(&expected_title), "{rendered}");
     assert!(rendered.contains("› Open Export"));
     assert!(rendered.contains("Quit"));
     let top = rendered.lines().nth(7).unwrap();
