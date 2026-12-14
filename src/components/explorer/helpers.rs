@@ -51,16 +51,7 @@ pub(super) fn channel_is_referenced(channel: &CachedChannel, referenced: &HashSe
 }
 
 pub(super) fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if let Some(home) = std::env::var_os("HOME") {
-        if trimmed == "~" {
-            return PathBuf::from(home);
-        }
-        if let Some(rest) = trimmed.strip_prefix("~/") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(trimmed)
+    crate::config::expand_home(raw)
 }
 
 pub(super) fn group_merge_key(group: &SubscriptionGroup) -> String {

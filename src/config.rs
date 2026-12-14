@@ -126,6 +126,25 @@ pub fn get_config_dir() -> PathBuf {
     }
 }
 
+/// Expand a leading `~` / `~/` using `$HOME`, falling back to the user
+/// database when the environment does not provide it.
+pub fn expand_home(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
+    let Some(home) = home else {
+        return PathBuf::from(trimmed);
+    };
+    if trimmed == "~" {
+        return home;
+    }
+    trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+        .map_or_else(|| PathBuf::from(trimmed), |rest| home.join(rest))
+}
+
 fn project_directory() -> Option<ProjectDirs> {
     ProjectDirs::from("com", "niziul", env!("CARGO_PKG_NAME"))
 }
