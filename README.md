@@ -9,7 +9,12 @@ front, edits it in memory, and writes it back in place.
 
 When no archive path is provided, the app opens the newest `export_*.zip` in
 the current directory. If none is found, a welcome menu lets you enter an
-archive path. Passing a path opens that archive directly.
+archive path. Passing a path opens that archive directly. When the process is
+not attached to a terminal (scripts, CI), no menu is possible, so the error
+still explains how to pass a path. The menu takes `↑`/`↓` or `h`/`l`, `Enter`,
+and `q`/`Esc`/`Ctrl-C`, and renders the bundled logo through the terminal's
+image protocol (Kitty, Sixel, or iTerm2); without one, the menu falls back to
+block characters and stays fully keyboard-operable.
 
 ## Features
 
@@ -66,7 +71,8 @@ When `PATH` is omitted, the program searches the current directory for
 `export_YYYY-MM-DD_HHMM[SS]` timestamp. Files without a parseable timestamp are
 ranked by modification time only when no timestamped file exists. `.ezip`
 backups are not discovered automatically; pass one explicitly, so an encrypted
-backup is never opened implicitly. If nothing matches, the error shows how to
+backup is never opened implicitly. If nothing matches, an interactive launch
+opens the welcome menu; a non-interactive launch prints an error showing how to
 pass a path. A supplied path is always used exactly as given: a missing or
 invalid file is an error, not a reason to fall back to another archive.
 

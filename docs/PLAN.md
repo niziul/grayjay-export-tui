@@ -244,8 +244,9 @@ the coverage instead of replacing the existing section-specific behavior.
 - Center and scale the logo in the welcome panel. Do not show the welcome panel
   in Overview, empty collections, or later redraws.
 - Render the bundled SVG through a supported terminal image protocol when
-  available. Do not render an ASCII fallback; the welcome menu remains usable
-  when the terminal does not support images.
+  available. Do not bundle authored ASCII art; when no graphics protocol is
+  available ratatui-image may use its halfblock rendering, and the welcome menu
+  must remain fully usable either way.
 - Keep image-protocol output and terminal cleanup isolated so normal Ratatui
   drawing resumes cleanly and terminal state is restored on exit or error.
 - Tests: optional discovery returns no-match separately from read errors;
