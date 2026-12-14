@@ -487,4 +487,33 @@ mod tests {
         let _ = std::fs::remove_file(dir.join("export_example.zip"));
         let _ = std::fs::remove_dir(dir);
     }
+
+    #[test]
+    fn completion_adds_a_separator_for_a_unique_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("grayjay-completion-dir-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("archives_2026")).unwrap();
+        let input = format!("{}/archives", dir.display());
+        let expected = format!("_2026{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            complete_path(&input, input.chars().count()).as_deref(),
+            Some(expected.as_str())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completion_extends_the_common_prefix_of_several_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("grayjay-completion-prefix-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("alpha")).unwrap();
+        std::fs::create_dir_all(dir.join("alpine")).unwrap();
+        let input = format!("{}/al", dir.display());
+        assert_eq!(
+            complete_path(&input, input.chars().count()).as_deref(),
+            Some("p"),
+            "the shared directory prefix is extended without a separator"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
