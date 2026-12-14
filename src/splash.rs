@@ -35,8 +35,8 @@ fn menu_action(key: &KeyEvent, selected: usize) -> MenuAction {
         return MenuAction::Nothing;
     }
     match key.code {
-        KeyCode::Up | KeyCode::Char('h') => MenuAction::Select(selected.saturating_sub(1)),
-        KeyCode::Down | KeyCode::Char('l') => {
+        KeyCode::Left | KeyCode::Char('h') => MenuAction::Select(selected.saturating_sub(1)),
+        KeyCode::Right | KeyCode::Char('l') => {
             MenuAction::Select((selected + 1).min(CHOICES.len() - 1))
         }
         KeyCode::Enter if selected == 0 => MenuAction::Open,
@@ -269,12 +269,12 @@ pub(crate) fn render(
         .style(Style::default().bg(theme.popup_bg).fg(theme.text))
         .border_style(Style::default().fg(theme.border))
         .title(Line::from(Span::styled(
-            " Grayjay · welcome ",
+            format!(" Grayjay Export v{} · welcome ", env!("CARGO_PKG_VERSION")),
             Style::default()
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
         )))
-        .title_bottom(Line::from(" q/Esc close · h/l selected ").right_aligned());
+        .title_bottom(Line::from(" q/Esc close · ←/→ or h/l select ").right_aligned());
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
     let parts = Layout::default()
@@ -389,13 +389,16 @@ mod tests {
     #[test]
     fn menu_keys_select_open_or_quit() {
         let press = |code| KeyEvent::new(code, KeyModifiers::empty());
-        assert_eq!(menu_action(&press(KeyCode::Down), 0), MenuAction::Select(1));
+        assert_eq!(
+            menu_action(&press(KeyCode::Right), 0),
+            MenuAction::Select(1)
+        );
         assert_eq!(
             menu_action(&press(KeyCode::Char('l')), 0),
             MenuAction::Select(1)
         );
         assert_eq!(
-            menu_action(&press(KeyCode::Up), 1),
+            menu_action(&press(KeyCode::Left), 1),
             MenuAction::Select(0),
             "selection cannot move above the first item"
         );
@@ -404,7 +407,7 @@ mod tests {
             MenuAction::Select(0)
         );
         assert_eq!(
-            menu_action(&press(KeyCode::Down), 1),
+            menu_action(&press(KeyCode::Right), 1),
             MenuAction::Select(1),
             "selection cannot move past the last item"
         );

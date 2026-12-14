@@ -11,7 +11,7 @@ When no archive path is provided, the app opens the newest `export_*.zip` in
 the current directory. If none is found, a welcome menu lets you enter an
 archive path. Passing a path opens that archive directly. When the process is
 not attached to a terminal (scripts, CI), no menu is possible, so the error
-still explains how to pass a path. The menu takes `↑`/`↓` or `h`/`l`, `Enter`,
+still explains how to pass a path. The menu takes `←`/`→` or `h`/`l`, `Enter`,
 and `q`/`Esc`/`Ctrl-C`, and renders the bundled logo through the terminal's
 image protocol (Kitty, Sixel, or iTerm2); without one, the menu falls back to
 block characters and stays fully keyboard-operable.

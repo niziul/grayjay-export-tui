@@ -237,7 +237,7 @@ the coverage instead of replacing the existing section-specific behavior.
 - With an explicit archive path, load it directly and skip the welcome menu.
   Without a path, keep newest `export_*.zip` discovery and open that archive
   directly when found. Only when none is found, enter the themed welcome menu.
-- The no-export welcome menu offers Open Export and Quit. Open Export prompts
+- The no-export welcome menu (titled with the build version) offers Open Export and Quit. Open Export prompts
   for a relative or absolute archive path; missing paths can be corrected in
   the prompt. After loading, continue into the existing Explorer view with its
   current banner.
