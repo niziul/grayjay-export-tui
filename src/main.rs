@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use clap::Parser;
 use cli::Cli;
 use color_eyre::eyre::WrapErr;
@@ -44,35 +46,48 @@ async fn main() -> color_eyre::Result<()> {
     crate::logging::init()?;
 
     let args = Cli::parse();
-    let path = if let Some(path) = args.path.clone() {
-        path
-    } else {
-        let cwd = std::env::current_dir()?;
-        match cli::discover_export_option(&cwd)? {
-            Some(path) => path,
-            None => {
-                let config = config::Config::new()?;
-                let theme = theme::Theme::new(config.theme_name());
-                let mut tui = tui::Tui::new()?
-                    .tick_rate(args.tick_rate)
-                    .frame_rate(args.frame_rate);
-                tui.enter()?;
-                tui.stop()?;
-                let selected = splash::select_export(&mut tui.terminal, theme);
-                let exit = tui.exit();
-                let selected = selected?;
-                exit?;
-                let Some(selected) = selected else {
-                    return Ok(());
-                };
-                selected
+    let cwd = std::env::current_dir()?;
+    let (archive, path) = match cli::resolve_startup(args.path.clone(), &cwd)? {
+        cli::Startup::Open(path) => {
+            let archive = load_archive(&path)?;
+            (archive, path)
+        }
+        cli::Startup::Welcome => {
+            if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                return Err(cli::no_export_error(&cwd));
+            }
+            let config = config::Config::new()?;
+            let theme = theme::Theme::new(config.theme_name());
+            let mut tui = tui::Tui::new()?
+                .tick_rate(args.tick_rate)
+                .frame_rate(args.frame_rate);
+            tui.enter()?;
+            tui.stop()?;
+            // Load while the alternate screen is still up, so a slow archive
+            // does not flash the shell before the explorer.
+            let loaded =
+                splash::select_export(&mut tui.terminal, theme).and_then(
+                    |selected| match selected {
+                        Some(path) => load_archive(&path).map(|archive| Some((archive, path))),
+                        None => Ok(None),
+                    },
+                );
+            let exit = tui.exit();
+            let loaded = loaded?;
+            exit?;
+            match loaded {
+                Some(loaded) => loaded,
+                None => return Ok(()),
             }
         }
     };
-    let archive = model::ExportArchive::load(&path)
-        .wrap_err_with(|| format!("failed to load export from {}", path.display()))?;
 
     let mut app = App::new(args.tick_rate, args.frame_rate, archive, path)?;
     app.run().await?;
     Ok(())
+}
+
+fn load_archive(path: &std::path::Path) -> color_eyre::Result<model::ExportArchive> {
+    model::ExportArchive::load(path)
+        .wrap_err_with(|| format!("failed to load export from {}", path.display()))
 }

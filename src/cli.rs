@@ -57,35 +57,44 @@ fn short_git_sha(sha: Option<&str>) -> String {
     }
 }
 
-/// Resolve a supplied path unchanged, or discover an export when it is omitted.
-#[cfg(test)]
-pub fn resolve_archive_path(path: Option<&Path>) -> color_eyre::Result<PathBuf> {
+/// How startup should proceed once the path argument and the current
+/// directory have been considered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Startup {
+    /// Open this archive directly.
+    Open(PathBuf),
+    /// No archive was supplied or discovered; show the welcome menu.
+    Welcome,
+}
+
+/// Route startup: an explicit path always wins, then the newest discoverable
+/// export, otherwise the welcome menu.
+pub fn resolve_startup(path: Option<PathBuf>, dir: &Path) -> color_eyre::Result<Startup> {
     match path {
-        Some(path) => Ok(path.to_path_buf()),
-        None => {
-            let dir =
-                std::env::current_dir().wrap_err("failed to determine the current directory")?;
-            discover_export(&dir)
-        }
+        Some(path) => Ok(Startup::Open(path)),
+        None => Ok(match discover_export_option(dir)? {
+            Some(path) => Startup::Open(path),
+            None => Startup::Welcome,
+        }),
     }
 }
 
-/// Newest `export_*.zip` in `dir`.
+/// Actionable error for a non-interactive start with nothing to open.
+pub fn no_export_error(dir: &Path) -> color_eyre::Report {
+    color_eyre::eyre::eyre!(
+        "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui path/to/export.zip\nUnencrypted .ezip backups must also be passed explicitly.",
+        dir.display()
+    )
+}
+
+/// Return the newest matching export, or `None` when the directory has no match.
+/// Newest `export_*.zip` in `dir`, or `None` when nothing matches.
 ///
 /// Files whose names contain a parseable `export_YYYY-MM-DD_HHMM[SS].zip`
 /// timestamp are ranked by that timestamp. Files without one are still
 /// candidates but only fall back to modification time, after every file with a
 /// parsed timestamp. Non-matching files and `.ezip` backups are ignored, so an
 /// encrypted backup is never opened implicitly.
-#[cfg(test)]
-pub fn discover_export(dir: &Path) -> color_eyre::Result<PathBuf> {
-    discover_export_option(dir)?.ok_or_else(|| color_eyre::eyre::eyre!(
-        "no export_*.zip found in {}. Pass an export path explicitly, for example:\n  grayjay-export-tui path/to/export.zip\nUnencrypted .ezip backups must also be passed explicitly.",
-        dir.display()
-    ))
-}
-
-/// Return the newest matching export, or `None` when the directory has no match.
 pub fn discover_export_option(dir: &Path) -> color_eyre::Result<Option<PathBuf>> {
     let entries = fs::read_dir(dir)
         .wrap_err_with(|| format!("failed to read directory {}", dir.display()))?;
@@ -222,8 +231,8 @@ mod tests {
     #[test]
     fn explicit_path_wins_even_when_missing() {
         let explicit = PathBuf::from("definitely/missing/export.zip");
-        let resolved = resolve_archive_path(Some(&explicit)).unwrap();
-        assert_eq!(resolved, explicit);
+        let resolved = resolve_startup(Some(explicit.clone()), Path::new(".")).unwrap();
+        assert_eq!(resolved, Startup::Open(explicit));
     }
 
     #[test]
@@ -231,8 +240,18 @@ mod tests {
         let dir = scratch("newest");
         let old_timestamp_new_mtime = touch(&dir, "export_2026-01-01_0900.zip", 9_000);
         let new_timestamp_old_mtime = touch(&dir, "export_2026-02-01_0900.zip", 1_000);
-        assert_eq!(discover_export(&dir).unwrap(), new_timestamp_old_mtime);
-        assert_ne!(discover_export(&dir).unwrap(), old_timestamp_new_mtime);
+        assert_eq!(
+            discover_export_option(&dir).unwrap().unwrap(),
+            new_timestamp_old_mtime
+        );
+        assert_ne!(
+            discover_export_option(&dir).unwrap().unwrap(),
+            old_timestamp_new_mtime
+        );
+        assert_eq!(
+            resolve_startup(None, &dir).unwrap(),
+            Startup::Open(new_timestamp_old_mtime)
+        );
     }
 
     #[test]
@@ -240,12 +259,12 @@ mod tests {
         let dir = scratch("malformed");
         let timestamped = touch(&dir, "export_2026-01-01_0900.zip", 1_000);
         touch(&dir, "export_notes.zip", 5_000);
-        assert_eq!(discover_export(&dir).unwrap(), timestamped);
+        assert_eq!(discover_export_option(&dir).unwrap().unwrap(), timestamped);
 
         let dir = scratch("malformed-only");
         touch(&dir, "export_old.zip", 2_000);
         let newest = touch(&dir, "export_new.zip", 3_000);
-        assert_eq!(discover_export(&dir).unwrap(), newest);
+        assert_eq!(discover_export_option(&dir).unwrap().unwrap(), newest);
     }
 
     #[test]
@@ -256,13 +275,15 @@ mod tests {
         touch(&dir, "export_2026-13-40_9999.zip", 9_000);
         touch(&dir, "export_2099-01-01_0000.ezip", 9_000);
         touch(&dir, "export_2026-06-06_1200.zip.part", 9_000);
-        assert_eq!(discover_export(&dir).unwrap(), expected);
+        assert_eq!(discover_export_option(&dir).unwrap().unwrap(), expected);
     }
 
     #[test]
-    fn no_candidates_is_an_actionable_error() {
+    fn no_candidates_routes_to_the_welcome_menu() {
         let dir = scratch("empty");
-        let error = discover_export(&dir).unwrap_err().to_string();
+        assert_eq!(resolve_startup(None, &dir).unwrap(), Startup::Welcome);
+
+        let error = no_export_error(&dir).to_string();
         assert!(error.contains("no export_*.zip"), "{error}");
         assert!(error.contains("Pass an export path explicitly"), "{error}");
         assert!(
@@ -271,6 +292,16 @@ mod tests {
         );
         assert!(!error.contains("export_2026"), "{error}");
         assert!(error.contains(".ezip"), "{error}");
+    }
+
+    #[test]
+    fn unreadable_directory_is_an_error_not_a_welcome_menu() {
+        let dir = scratch("unreadable");
+        let file = touch(&dir, "not-a-directory", 100);
+
+        let error = discover_export_option(&file).unwrap_err().to_string();
+        assert!(error.contains("failed to read directory"), "{error}");
+        assert!(resolve_startup(None, &file).is_err());
     }
 
     #[test]
