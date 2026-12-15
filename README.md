@@ -11,7 +11,7 @@ When no archive path is provided, the app opens the newest `export_*.zip` in
 the current directory. If none is found, a welcome menu lets you enter an
 archive path. Passing a path opens that archive directly. When the process is
 not attached to a terminal (scripts, CI), no menu is possible, so the error
-still explains how to pass a path. The menu explains why it appeared (no `export_*.zip` found in the current directory) and takes `Enter` to confirm, `←`/`→`/`Tab` or `h`/`l` to move, and `q`/`Esc`/`Ctrl-C` to quit. It renders the bundled logo through the terminal's image protocol (Kitty, Sixel, or iTerm2); without one, it falls back to block characters and stays fully keyboard-operable.
+still explains how to pass a path. The menu explains why it appeared (no `export_*.zip` found in the current directory) and uses `o` to open an export and `q`/`Esc`/`Ctrl-C` to quit. It renders the bundled logo through the terminal's image protocol (Kitty, Sixel, or iTerm2); without one, it falls back to block characters and stays fully keyboard-operable.
 
 ## Features
 

@@ -866,7 +866,6 @@ fn render_welcome(width: u16, height: u16) -> String {
                 frame,
                 crate::splash::welcome_panel(frame.area()),
                 &mut None,
-                0,
                 theme,
             );
         })
@@ -891,8 +890,10 @@ fn startup_welcome_renders_a_centered_menu() {
         rendered.contains("No export_*.zip found in the current directory."),
         "{rendered}"
     );
-    assert!(rendered.contains("› Open Export"));
-    assert!(rendered.contains("Quit"));
+    assert!(rendered.contains("[o]"), "{rendered}");
+    assert!(rendered.contains("Open Export"), "{rendered}");
+    assert!(rendered.contains("[q]"), "{rendered}");
+    assert!(rendered.contains("Quit"), "{rendered}");
     let top = rendered.lines().nth(7).unwrap();
     assert!(
         top.starts_with(&" ".repeat(28)) && top.contains("┌"),

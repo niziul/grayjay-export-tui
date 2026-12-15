@@ -20,31 +20,22 @@ pub const HEIGHT: u16 = 16;
 /// Halfblocks/kitty pickers stretch the logo over two vertical pixels per cell.
 const LOGO_MAX_COLUMNS: u16 = 56 / 2;
 const LOGO_MAX_ROWS: u16 = 24 / 2;
-const CHOICES: &[&str] = &["Open Export", "Quit"];
+const CHOICES: &[(&str, &str)] = &[("o", "Open Export"), ("q", "Quit")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Nothing,
-    Select(usize),
     Open,
     Quit,
 }
 
-fn menu_action(key: &KeyEvent, selected: usize) -> MenuAction {
+fn menu_action(key: &KeyEvent) -> MenuAction {
     if key.kind != KeyEventKind::Press {
         return MenuAction::Nothing;
     }
     match key.code {
-        KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
-            MenuAction::Select(selected.saturating_sub(1))
-        }
-        KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') | KeyCode::Tab => {
-            MenuAction::Select((selected + 1).min(CHOICES.len() - 1))
-        }
-        KeyCode::BackTab => MenuAction::Select(selected.saturating_sub(1)),
-        KeyCode::Enter if selected == 0 => MenuAction::Open,
-        KeyCode::Enter => MenuAction::Quit,
-        KeyCode::Char('q') | KeyCode::Esc => MenuAction::Quit,
+        KeyCode::Char('o') | KeyCode::Char('O') => MenuAction::Open,
+        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => MenuAction::Quit,
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => MenuAction::Quit,
         _ => MenuAction::Nothing,
     }
@@ -266,7 +257,6 @@ pub(crate) fn render(
     frame: &mut ratatui::Frame<'_>,
     panel: Rect,
     image: &mut Option<StatefulProtocol>,
-    selected: usize,
     theme: Theme,
 ) {
     frame.render_widget(Clear, panel);
@@ -279,8 +269,7 @@ pub(crate) fn render(
             Style::default()
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
-        )))
-        .title_bottom(Line::from(" Enter confirm · ←/→ or h/l move · q/Esc quit ").right_aligned());
+        )));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
     let parts = Layout::default()
@@ -311,33 +300,32 @@ pub(crate) fn render(
         .alignment(Alignment::Center),
         parts[1],
     );
-    let choices = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(parts[2]);
-    for (i, label) in CHOICES.iter().enumerate() {
-        let marker = if i == selected { "› " } else { "  " };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("{marker}{label}"),
-                Style::default().fg(if i == selected {
-                    theme.accent
-                } else {
-                    theme.muted
-                }),
-            )))
-            .alignment(Alignment::Center),
-            choices[i],
-        );
-    }
-    frame.render_widget(Paragraph::new(""), parts[3]);
+    frame.render_widget(Paragraph::new(""), parts[2]);
+    let line = Line::from(
+        CHOICES
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (key, label))| {
+                let prefix = if i == 0 { "" } else { " " };
+                [
+                    Span::styled(
+                        format!("{prefix}[{key}]"),
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(format!(" {label}"), Style::default().fg(theme.text)),
+                ]
+            })
+            .collect::<Vec<_>>(),
+    );
+    frame.render_widget(Paragraph::new(line).alignment(Alignment::Center), parts[3]);
 }
 
 pub fn select_export(
     terminal: &mut ratatui::DefaultTerminal,
     theme: Theme,
 ) -> color_eyre::Result<Option<PathBuf>> {
-    let mut selected = 0;
     let mut image = rasterize_svg().and_then(|svg| {
         let picker = Picker::from_query_stdio().ok()?;
         Some(picker.new_resize_protocol(svg))
@@ -345,28 +333,14 @@ pub fn select_export(
     let mut redraw = true;
     loop {
         if redraw {
-            terminal.draw(|frame| {
-                render(
-                    frame,
-                    welcome_panel(frame.area()),
-                    &mut image,
-                    selected,
-                    theme,
-                )
-            })?;
+            terminal.draw(|frame| render(frame, welcome_panel(frame.area()), &mut image, theme))?;
             redraw = false;
         }
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
         match event::read()? {
-            Event::Key(key) => match menu_action(&key, selected) {
-                MenuAction::Select(next) => {
-                    if next != selected {
-                        selected = next;
-                        redraw = true;
-                    }
-                }
+            Event::Key(key) => match menu_action(&key) {
                 MenuAction::Open => return prompt_path(terminal, theme),
                 MenuAction::Quit => return Ok(None),
                 MenuAction::Nothing => {}
@@ -400,55 +374,25 @@ mod tests {
     }
 
     #[test]
-    fn menu_keys_select_open_or_quit() {
+    fn menu_keys_open_or_quit() {
         let press = |code| KeyEvent::new(code, KeyModifiers::empty());
-        for code in [
-            KeyCode::Right,
-            KeyCode::Down,
-            KeyCode::Char('l'),
-            KeyCode::Char('j'),
-            KeyCode::Tab,
-        ] {
-            assert_eq!(
-                menu_action(&press(code), 0),
-                MenuAction::Select(1),
-                "expected {code:?} to select next"
-            );
-        }
-        for code in [
-            KeyCode::Left,
-            KeyCode::Up,
-            KeyCode::Char('h'),
-            KeyCode::Char('k'),
-            KeyCode::BackTab,
-        ] {
-            assert_eq!(
-                menu_action(&press(code), 1),
-                MenuAction::Select(0),
-                "expected {code:?} to select previous"
-            );
-        }
+        assert_eq!(menu_action(&press(KeyCode::Char('o'))), MenuAction::Open);
+        assert_eq!(menu_action(&press(KeyCode::Char('O'))), MenuAction::Open);
+        assert_eq!(menu_action(&press(KeyCode::Char('q'))), MenuAction::Quit);
+        assert_eq!(menu_action(&press(KeyCode::Char('Q'))), MenuAction::Quit);
+        assert_eq!(menu_action(&press(KeyCode::Esc)), MenuAction::Quit);
         assert_eq!(
-            menu_action(&press(KeyCode::Left), 0),
-            MenuAction::Select(0),
-            "selection cannot move above the first item"
-        );
-        assert_eq!(
-            menu_action(&press(KeyCode::Right), 1),
-            MenuAction::Select(1),
-            "selection cannot move past the last item"
-        );
-        assert_eq!(menu_action(&press(KeyCode::Enter), 0), MenuAction::Open);
-        assert_eq!(menu_action(&press(KeyCode::Enter), 1), MenuAction::Quit);
-        assert_eq!(menu_action(&press(KeyCode::Char('q')), 0), MenuAction::Quit);
-        assert_eq!(menu_action(&press(KeyCode::Esc), 1), MenuAction::Quit);
-        assert_eq!(
-            menu_action(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 0),
+            menu_action(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             MenuAction::Quit
         );
-        let release =
-            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::empty(), KeyEventKind::Release);
-        assert_eq!(menu_action(&release, 0), MenuAction::Nothing);
+        assert_eq!(menu_action(&press(KeyCode::Enter)), MenuAction::Nothing);
+        assert_eq!(menu_action(&press(KeyCode::Char('x'))), MenuAction::Nothing);
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('o'),
+            KeyModifiers::empty(),
+            KeyEventKind::Release,
+        );
+        assert_eq!(menu_action(&release), MenuAction::Nothing);
     }
 
     #[test]
