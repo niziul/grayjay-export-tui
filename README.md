@@ -45,6 +45,19 @@ cargo build --release
 
 The binary is `target/release/grayjay-export-tui`.
 
+### Development
+
+With [mise](https://mise.jdx.dev) installed, run `mise trust` once after
+checkout, then:
+
+```sh
+mise install
+mise run preflight
+```
+
+`preflight` runs the same format check, clippy, tests, and docs commands as CI.
+Tool versions are pinned in `mise.lock`.
+
 ## Usage
 
 ```sh
