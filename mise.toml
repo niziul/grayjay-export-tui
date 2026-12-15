@@ -26,6 +26,13 @@ run = "cargo doc --no-deps --document-private-items --all-features --workspace -
 description = "Regenerate docs/screenshots/*.svg"
 run = "cargo run --example screenshots"
 
+[tasks.demo]
+description = "Record docs/demo.gif with vhs (requires vhs on PATH)"
+run = [
+    "cargo build --release --bin grayjay-export-tui --example demo_export",
+    "vhs docs/demo.tape",
+]
+
 [tasks.preflight]
 description = "Run the four CI checks locally"
 run = [
