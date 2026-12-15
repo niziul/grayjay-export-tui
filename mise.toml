@@ -22,6 +22,10 @@ run = "cargo test --locked --all-features --workspace"
 env = { RUSTDOCFLAGS = "-D warnings" }
 run = "cargo doc --no-deps --document-private-items --all-features --workspace --examples"
 
+[tasks.screenshots]
+description = "Regenerate docs/screenshots/*.svg"
+run = "cargo run --example screenshots"
+
 [tasks.preflight]
 description = "Run the four CI checks locally"
 run = [

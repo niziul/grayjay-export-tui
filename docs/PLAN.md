@@ -324,8 +324,8 @@ because the tabs share one `Explorer` state; the split is behavior-preserving.
   whether that tag already exists and whether users have consumed later builds.
   Prefer releasing the current, tested `master` with an accurate changelog.
 - Before tagging: smoke-test `cargo build --release`, verify the changelog and
-  version metadata, and re-capture the nine screenshots with `optipng` if the
-  UI has changed.
+  version metadata, and regenerate the nine screenshots with
+  `mise run screenshots` if the UI has changed.
 - Tag with `git tag -a vX.Y.Z`, push the tag, and use `gh release create` with
   the corresponding changelog section.
 
