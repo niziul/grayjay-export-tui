@@ -26,14 +26,16 @@ still explains how to pass a path. The menu explains why it appeared (no `export
 
 ## Screenshots
 
-![Overview](docs/screenshots/overview.png)
+![Overview](docs/screenshots/overview.svg)
 
 | | |
 |:--:|:--:|
-| **Settings**<br>![Settings](docs/screenshots/settings.png) | **Subscriptions**<br>![Subscriptions](docs/screenshots/subscriptions.png) |
-| **Groups**<br>![Groups](docs/screenshots/groups.png) | **History**<br>![History](docs/screenshots/history.png) |
-| **Playlists**<br>![Playlists](docs/screenshots/playlists.png) | **Plugins**<br>![Plugins](docs/screenshots/plugins.png) |
-| **Videos**<br>![Videos](docs/screenshots/videos.png) | **Channels**<br>![Channels](docs/screenshots/channels.png) |
+| **Settings**<br>![Settings](docs/screenshots/settings.svg) | **Subscriptions**<br>![Subscriptions](docs/screenshots/subscriptions.svg) |
+| **Groups**<br>![Groups](docs/screenshots/groups.svg) | **History**<br>![History](docs/screenshots/history.svg) |
+| **Playlists**<br>![Playlists](docs/screenshots/playlists.svg) | **Plugins**<br>![Plugins](docs/screenshots/plugins.svg) |
+| **Videos**<br>![Videos](docs/screenshots/videos.svg) | **Channels**<br>![Channels](docs/screenshots/channels.svg) |
+
+Screenshots are generated from a synthetic archive with `mise run screenshots`.
 
 ## Install
 
