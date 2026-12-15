@@ -58,8 +58,9 @@ All notable changes to this project are documented here. The format follows
   dump file was removed.
 - Internal: the Explorer is split into focused modules; no behavior,
   keybinding, or archive-format changes.
-- README screenshots are generated from a synthetic archive with
-  `mise run screenshots` instead of being captured manually.
+- README screenshots and the hero GIF are generated from a synthetic archive
+  with `mise run screenshots` and `mise run demo` instead of being captured
+  manually.
 
 ### Fixed
 

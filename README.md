@@ -4,6 +4,8 @@ A terminal UI for viewing and editing [Grayjay](https://grayjay.app) export
 archives: subscriptions, subscription groups, history, playlists, plugins,
 videos, channels, and plugin/archive settings.
 
+![Grayjay Export TUI demo](docs/demo.gif)
+
 Written in Rust with [ratatui](https://ratatui.rs), it loads the export zip up
 front, edits it in memory, and writes it back in place.
 
@@ -36,6 +38,10 @@ still explains how to pass a path. The menu explains why it appeared (no `export
 | **Videos**<br>![Videos](docs/screenshots/videos.svg) | **Channels**<br>![Channels](docs/screenshots/channels.svg) |
 
 Screenshots are generated from a synthetic archive with `mise run screenshots`.
+The hero GIF is recorded with [VHS](https://github.com/charmbracelet/vhs) from
+`docs/demo.tape` using the same synthetic archive, so neither asset contains
+personal export data. Regenerate it with `mise run demo` (requires `vhs` on
+`PATH`).
 
 ## Install
 
