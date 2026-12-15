@@ -311,27 +311,25 @@ pub(crate) fn render(
         .alignment(Alignment::Center),
         parts[1],
     );
-    frame.render_widget(
-        Paragraph::new(Line::from(
-            CHOICES
-                .iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let marker = if i == selected { "› " } else { "  " };
-                    Span::styled(
-                        format!("{marker}{label}   "),
-                        Style::default().fg(if i == selected {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        }),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ))
-        .alignment(Alignment::Center),
-        parts[2],
-    );
+    let choices = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(parts[2]);
+    for (i, label) in CHOICES.iter().enumerate() {
+        let marker = if i == selected { "› " } else { "  " };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("{marker}{label}"),
+                Style::default().fg(if i == selected {
+                    theme.accent
+                } else {
+                    theme.muted
+                }),
+            )))
+            .alignment(Alignment::Center),
+            choices[i],
+        );
+    }
     frame.render_widget(Paragraph::new(""), parts[3]);
 }
 
