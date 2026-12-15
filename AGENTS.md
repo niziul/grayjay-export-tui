@@ -5,6 +5,7 @@
 - Tests: `cargo test --locked --all-features --workspace` (121 tests in `src/config.rs`, `src/theme.rs`, `src/model.rs`, `src/cli.rs`, `src/splash.rs`, `src/components/explorer/`); focused: `cargo test <test_name>`.
 - Other CI commands: `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --workspace -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples`.
 - Baseline is clean: `fmt --check`, `clippy -D warnings`, tests and docs all pass on nightly. Run the four commands above before committing.
+- Local shortcuts: `mise run preflight` runs those four checks; `mise.lock` pins nightly plus rustfmt and clippy. Run `mise trust` once after checkout before using mise tasks.
 
 ## Wiring
 - Single binary crate: `src/main.rs` parses CLI and loads the zip up front; `src/cli.rs` routes startup (`resolve_startup`: explicit path, else newest `export_*.zip`, else welcome) and injects the short Git SHA into `-V`; `src/splash.rs` owns the no-export welcome menu, path prompt, and bundled-logo rendering, and `main` falls back to `cli::no_export_error` when stdin is not a terminal; `src/app.rs` runs the event/action loop; `src/tui.rs` owns the crossterm event task; `src/components.rs` defines the `Component` trait.
