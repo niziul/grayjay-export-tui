@@ -1,22 +1,12 @@
 use std::io::IsTerminal;
 
 use clap::Parser;
-use cli::Cli;
 use color_eyre::eyre::WrapErr;
-
-use crate::app::App;
-
-mod action;
-mod app;
-mod cli;
-mod components;
-mod config;
-mod errors;
-mod logging;
-mod model;
-mod splash;
-mod theme;
-mod tui;
+use grayjay_export_tui::{
+    app::App,
+    cli::{self, Cli},
+    config, errors, logging, model, splash, theme, tui,
+};
 
 /// Short name shown by tools that read the kernel task comm field.
 ///
@@ -42,8 +32,8 @@ fn set_process_name(name: &str) {
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
     set_process_name(PROCESS_NAME);
-    crate::errors::init()?;
-    crate::logging::init()?;
+    errors::init()?;
+    logging::init()?;
 
     let args = Cli::parse();
     let cwd = std::env::current_dir()?;
