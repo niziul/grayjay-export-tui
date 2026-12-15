@@ -887,6 +887,10 @@ fn startup_welcome_renders_a_centered_menu() {
     let rendered = render_welcome(120, 30);
     let expected_title = format!("Grayjay Export v{} · welcome", env!("CARGO_PKG_VERSION"));
     assert!(rendered.contains(&expected_title), "{rendered}");
+    assert!(
+        rendered.contains("No export_*.zip found in the current directory."),
+        "{rendered}"
+    );
     assert!(rendered.contains("› Open Export"));
     assert!(rendered.contains("Quit"));
     let top = rendered.lines().nth(7).unwrap();

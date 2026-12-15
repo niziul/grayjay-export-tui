@@ -35,10 +35,13 @@ fn menu_action(key: &KeyEvent, selected: usize) -> MenuAction {
         return MenuAction::Nothing;
     }
     match key.code {
-        KeyCode::Left | KeyCode::Char('h') => MenuAction::Select(selected.saturating_sub(1)),
-        KeyCode::Right | KeyCode::Char('l') => {
+        KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::Char('k') => {
+            MenuAction::Select(selected.saturating_sub(1))
+        }
+        KeyCode::Right | KeyCode::Down | KeyCode::Char('l') | KeyCode::Char('j') | KeyCode::Tab => {
             MenuAction::Select((selected + 1).min(CHOICES.len() - 1))
         }
+        KeyCode::BackTab => MenuAction::Select(selected.saturating_sub(1)),
         KeyCode::Enter if selected == 0 => MenuAction::Open,
         KeyCode::Enter => MenuAction::Quit,
         KeyCode::Char('q') | KeyCode::Esc => MenuAction::Quit,
@@ -83,7 +86,7 @@ fn prompt_path(
             let block = Block::default()
                 .borders(Borders::ALL)
                 .title(" Open Export ")
-                .title_bottom(Line::from(" Enter open · Esc back ").right_aligned())
+                .title_bottom(Line::from(" Enter open · Esc/Ctrl-C back ").right_aligned())
                 .style(Style::default().bg(theme.popup_bg).fg(theme.text))
                 .border_style(Style::default().fg(theme.border));
             let inner = block.inner(panel);
@@ -120,6 +123,9 @@ fn prompt_path(
                 }
                 Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                     KeyCode::Esc => return Ok(None),
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return Ok(None);
+                    }
                     KeyCode::Enter => match submit_path(&input) {
                         PathSubmission::Open(path) => return Ok(Some(path)),
                         PathSubmission::Error(text) => message = text,
@@ -274,13 +280,14 @@ pub(crate) fn render(
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
         )))
-        .title_bottom(Line::from(" q/Esc close · ←/→ or h/l select ").right_aligned());
+        .title_bottom(Line::from(" Enter confirm · ←/→ or h/l move · q/Esc quit ").right_aligned());
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
     let parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
@@ -296,6 +303,14 @@ pub(crate) fn render(
             protocol,
         );
     }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "No export_*.zip found in the current directory.",
+            Style::default().fg(theme.muted),
+        )))
+        .alignment(Alignment::Center),
+        parts[1],
+    );
     frame.render_widget(
         Paragraph::new(Line::from(
             CHOICES
@@ -315,9 +330,9 @@ pub(crate) fn render(
                 .collect::<Vec<_>>(),
         ))
         .alignment(Alignment::Center),
-        parts[1],
+        parts[2],
     );
-    frame.render_widget(Paragraph::new(""), parts[2]);
+    frame.render_widget(Paragraph::new(""), parts[3]);
 }
 
 pub fn select_export(
@@ -389,22 +404,36 @@ mod tests {
     #[test]
     fn menu_keys_select_open_or_quit() {
         let press = |code| KeyEvent::new(code, KeyModifiers::empty());
+        for code in [
+            KeyCode::Right,
+            KeyCode::Down,
+            KeyCode::Char('l'),
+            KeyCode::Char('j'),
+            KeyCode::Tab,
+        ] {
+            assert_eq!(
+                menu_action(&press(code), 0),
+                MenuAction::Select(1),
+                "expected {code:?} to select next"
+            );
+        }
+        for code in [
+            KeyCode::Left,
+            KeyCode::Up,
+            KeyCode::Char('h'),
+            KeyCode::Char('k'),
+            KeyCode::BackTab,
+        ] {
+            assert_eq!(
+                menu_action(&press(code), 1),
+                MenuAction::Select(0),
+                "expected {code:?} to select previous"
+            );
+        }
         assert_eq!(
-            menu_action(&press(KeyCode::Right), 0),
-            MenuAction::Select(1)
-        );
-        assert_eq!(
-            menu_action(&press(KeyCode::Char('l')), 0),
-            MenuAction::Select(1)
-        );
-        assert_eq!(
-            menu_action(&press(KeyCode::Left), 1),
+            menu_action(&press(KeyCode::Left), 0),
             MenuAction::Select(0),
             "selection cannot move above the first item"
-        );
-        assert_eq!(
-            menu_action(&press(KeyCode::Char('h')), 0),
-            MenuAction::Select(0)
         );
         assert_eq!(
             menu_action(&press(KeyCode::Right), 1),

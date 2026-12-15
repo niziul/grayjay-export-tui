@@ -10,8 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - A themed startup menu that prompts for an archive path when no
   `export_*.zip` is found in the current directory. It supports path
-  completion and retries after a missing file, exits with `q`/`Esc`/`Ctrl-C`,
-  keeps the explicit-path error for non-interactive launches, and shows the build version in the menu title.
+  completion and retries after a missing file, explains when no export was found, exits with `q`/`Esc`/`Ctrl-C`, keeps the explicit-path error for non-interactive launches, and shows the build version in the menu title.
 - `Ctrl-P` opens a searchable command palette from any mode, and `:` opens it
   from Normal mode. It fuzzy-matches available commands and runs them through
   the same handlers as their keybindings.
