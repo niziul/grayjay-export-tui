@@ -239,7 +239,6 @@ impl Tui {
         Ok(())
     }
 
-    #[expect(dead_code, reason = "resume is handled by App::run")]
     pub fn resume(&mut self) -> color_eyre::Result<()> {
         self.enter()?;
         Ok(())
