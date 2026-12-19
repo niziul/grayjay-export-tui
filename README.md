@@ -13,6 +13,15 @@ front, edits it in memory, and writes it back in place.
 
 Requires a recent Rust toolchain (edition 2024 and let-chains; CI uses nightly).
 
+Install the current Git version with Cargo:
+
+```sh
+cargo install --git https://github.com/niziul/grayjay-export-tui --locked
+grayjay-export-tui path/to/export.zip
+```
+
+Or build from a checkout:
+
 ```sh
 cargo build --release
 ./target/release/grayjay-export-tui path/to/export.zip
