@@ -9,11 +9,20 @@ videos, channels, and plugin/archive settings.
 Written in Rust with [ratatui](https://ratatui.rs), it loads the export zip up
 front, edits it in memory, and writes it back in place.
 
-When no archive path is provided, the app opens the newest `export_*.zip` in
-the current directory. If none is found, a welcome menu lets you enter an
-archive path. Passing a path opens that archive directly. When the process is
-not attached to a terminal (scripts, CI), no menu is possible, so the error
-still explains how to pass a path. The menu explains why it appeared (no `export_*.zip` found in the current directory) and uses `o` to open an export and `q`/`Esc`/`Ctrl-C` to quit. It renders the bundled logo through the terminal's image protocol (Kitty, Sixel, or iTerm2); without one, it falls back to block characters and stays fully keyboard-operable.
+## Quick start
+
+Requires a recent Rust toolchain (edition 2024 and let-chains; CI uses nightly).
+
+```sh
+cargo build --release
+./target/release/grayjay-export-tui path/to/export.zip
+```
+
+With no path, the app opens the newest `export_*.zip` in the current directory.
+If there is no match, an interactive launch shows a welcome menu where `o`
+opens a path and `q`/`Esc`/`Ctrl-C` quits. In scripts and CI, where a menu is not
+possible, it prints an error explaining how to pass a path. Automatic
+discovery never opens `.ezip` backups; pass one explicitly.
 
 ## Features
 
@@ -37,36 +46,13 @@ still explains how to pass a path. The menu explains why it appeared (no `export
 | **Playlists**<br>![Playlists](docs/screenshots/playlists.svg) | **Plugins**<br>![Plugins](docs/screenshots/plugins.svg) |
 | **Videos**<br>![Videos](docs/screenshots/videos.svg) | **Channels**<br>![Channels](docs/screenshots/channels.svg) |
 
-Screenshots are generated from a synthetic archive with `mise run screenshots`.
-The hero GIF is recorded with [VHS](https://github.com/charmbracelet/vhs) from
-`docs/demo.tape` using the same synthetic archive, so neither asset contains
-personal export data. Regenerate it with `mise run demo` (requires `vhs` on
-`PATH`).
-
-## Install
-
-Requires a recent Rust toolchain (edition 2024, let-chains; CI uses nightly).
-
-```sh
-cargo build --release
-```
-
-The binary is `target/release/grayjay-export-tui`.
-
-### Development
-
-With [mise](https://mise.jdx.dev) installed, run `mise trust` once after
-checkout, then:
-
-```sh
-mise install
-mise run preflight
-```
-
-`preflight` runs the same format check, clippy, tests, and docs commands as CI.
-Tool versions are pinned in `mise.lock`.
+The screenshots and demo GIF are generated from a synthetic archive, so neither
+contains personal export data. See [Development](#development) for regeneration
+commands.
 
 ## Usage
+
+### Starting the app
 
 ```sh
 grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
@@ -80,79 +66,79 @@ grayjay-export-tui [PATH] [-t TICK_RATE] [-F FRAME_RATE]
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print version, author, and config/data paths. |
 
-`-V` also prints where configuration and data are read from, which is handy
+`-V` also prints where configuration and data are read from, which is useful
 when a setting seems to be ignored, and the short build Git SHA (`unknown`
 outside a Git checkout).
 
-When `PATH` is omitted, the program searches the current directory for
-`export_*.zip` and opens the file with the newest parsed
-`export_YYYY-MM-DD_HHMM[SS]` timestamp. Files without a parseable timestamp are
-ranked by modification time only when no timestamped file exists. `.ezip`
-backups are not discovered automatically; pass one explicitly, so an encrypted
-backup is never opened implicitly. If nothing matches, an interactive launch
-opens the welcome menu; a non-interactive launch prints an error showing how to
-pass a path. A supplied path is always used exactly as given: a missing or
-invalid file is an error, not a reason to fall back to another archive.
+Startup follows these rules:
 
-`PATH` can be a normal Grayjay export zip or an unencrypted `.ezip` automatic
-backup. Encrypted backups, legacy encrypted headers, and unsupported `.ezip`
-versions are rejected with an explanation instead of being parsed as garbage.
-Saving an opened `.ezip` preserves its 8-byte header.
+- An explicit `PATH` is always used as given. A missing or invalid file is an
+  error, not a reason to fall back to another archive.
+- Without `PATH`, files named `export_*.zip` are ranked by a parsed
+  `export_YYYY-MM-DD_HHMM[SS]` timestamp. Files without a parseable timestamp
+  rank below timestamped files and are compared by modification time.
+- `.ezip` backups must be passed explicitly. An unencrypted backup opens
+  normally and keeps its 8-byte header when saved. Encrypted backups, legacy
+  encrypted headers, and unsupported `.ezip` versions are rejected with an
+  explanation instead of being parsed as garbage.
 
 ### Saving
 
 `s` writes the archive back to the path it was opened from. The write is atomic:
 the new archive is staged in a `.tmp` file and swapped in, and the previous
 archive is kept next to it as `.bak`. A failed write leaves the original file
-untouched. `r` reloads from disk and discards unsaved edits. Quitting and
-reloading both ask for confirmation when there are unsaved changes.
+untouched. `r` reloads from disk and discards unsaved edits; `S` writes to a new
+path and keeps editing that file. Quitting and reloading both ask for
+confirmation when there are unsaved changes.
 
-The tool remembers the identity of the file it opened (size, modification time,
-and, on Unix, device, inode, and change time). If that file changed on disk
-before `s` writes to it, the save stops and asks: `y` overwrites, `r` reloads
-the file from disk, and `n`/`Esc` keeps the in-memory edits without writing.
-The check is repeated immediately before the swap, so a file that changes while
-the new archive is being staged still prompts instead of being overwritten.
-`S` to a different path is never blocked; `S` back to the current path uses the
-same guard.
+The app remembers the opened file's identity (size, modification time, and, on
+Unix, device, inode, and change time). Before writing to the same path, it
+checks whether that file changed on disk and, if so, offers `y` to overwrite,
+`r` to reload, or `n`/`Esc` to keep editing without writing. The check is
+repeated immediately before the swap, so a file that changes while the new
+archive is being staged still prompts instead of being overwritten. `S` to a
+different path is never blocked; `S` back to the current path uses the same
+guard.
 
 Entries and history rows that cannot be parsed are kept byte-for-byte instead of
-being dropped. The status bar and Overview report how many were skipped, and `s`
-stays blocked until you confirm with `Ctrl-S`; the skipped data is still written
-back verbatim.
+being dropped. The status bar and Overview report how many were skipped, and
+`Ctrl-S` confirms a save while they are present; the skipped data is still
+written back verbatim.
 
 ## Keybindings
 
-Normal mode:
+Default Normal-mode keybindings:
 
 | Key | Action |
 | --- | --- |
 | `h` / `l`, `←` / `→`, `Tab` / `Shift-Tab` | Switch section |
 | `j` / `k` | Move selection |
+| `↑` / `↓` | Scroll the detail pane |
+| `PageUp` / `PageDown` | Move selection by 10 |
+| `g` / `G`, `Home` / `End` | Jump to first / last item |
 | Mouse wheel | Scroll the pane under the pointer; over lists, move selection |
 | `/` | Incremental filter on the current tab (`Esc` clears, `Enter` keeps it) |
-| `↑` / `↓` | Scroll the detail pane |
-| `PgUp` / `PgDn` | Move selection by 10 |
-| `g` / `G`, `Home` / `End` | Jump to first / last item |
-| `a` / `e` / `x` (`Delete`) | Add / edit / delete the selected item |
+| `a` | Add an item to the current collection |
+| `e` / `Enter` | Edit the selected item (open the group editor on Groups) |
+| `x` / `Delete` | Delete the selected item |
 | `u` | Undo the last change (last 20 edits; cleared by save or reload) |
 | `o` | Cycle the current tab's sort order: archive, ascending, descending |
 | `d` | Remove duplicate URLs on Subscriptions, Groups, or History (asks first) |
 | `m` | Merge subscriptions, playlists, and groups from another export |
 | `R` | Rebuild the video/channel caches, dropping entries nothing references |
-| `Enter` | Edit the selected item; on Groups, open the group editor |
-| `s` / `Ctrl-S` / `r` | Save the zip / save despite unparsed data / reload from disk |
+| `s` / `Ctrl-S` / `r` | Save / save despite unparsed data / reload from disk |
 | `S` | Save as: write to a new path and keep editing that file |
+| `p` | Edit plugin settings (Plugins) or open the prune menu (History) |
 | `c` | Config menu (theme, settings editors, paths) |
 | `t` | Cycle color theme |
-| `p` | Edit plugin settings (Plugins) or open the prune menu (History) |
 | `Ctrl-P` / `:` | Search and run commands valid for the current section or modal |
 | `?` / `F1` | Help |
-| `q` / `Ctrl-C` | Quit (confirms unsaved changes) |
+| `q` / `Ctrl-C` / `Ctrl-D` | Quit (confirms unsaved changes) |
 | `Ctrl-Z` | Suspend |
 
 Sections: Overview, Settings, Subscriptions, Groups, History, Playlists,
-Plugins, Videos, Channels.
+Plugins, Videos, Channels. The welcome menu uses `o`/`O` to open a path and
+`q`/`Q`/`Esc`/`Ctrl-C` to quit.
 
 The footer shows only the keys that apply to the current section and modal, so
 it is a safe reference while learning the UI. An empty section explains what it
@@ -161,10 +147,10 @@ and points to `/` and `Esc` instead of looking empty.
 
 The command palette works in every mode; `:` opens it from Normal mode and
 `Ctrl-P` also opens it from modals. It lists only commands valid in the current
-context. Modals handle their own keys, so configured keybindings only apply in
-Normal mode. Bracketed paste inserts text into the active editor, filter, or path
-prompt; multiline text is kept only in multiline editors, and control
-characters are discarded:
+context. Modals handle their own keys, so configured keybindings apply only in
+Normal mode. Bracketed paste inserts text into the active editor, filter, path
+prompt, or palette; multiline text is kept only in multiline editors, and
+control characters are discarded.
 
 | Key | Action |
 | --- | --- |
@@ -201,9 +187,9 @@ Set `theme` in the config file to any of:
 }
 ```
 
-`t` and the config menu cycle through every theme found for the session.
-Theme changes made in the UI are session-only unless `theme` is set in the
-config file.
+`t` and the config menu cycle through every theme found for the session. Theme
+changes made in the UI last for the session; set `theme` in the config file to
+choose the startup theme.
 
 Palettes are read from Omarchy's `colors.toml` and mapped onto the UI: accent
 for highlights, foreground/background for text and popups, a background tint
@@ -251,15 +237,34 @@ Logs are written to `grayjay-export-tui.log` in the data directory (defaults to
 
 ## Development
 
+With [mise](https://mise.jdx.dev) installed, run `mise trust` once after
+checkout, then:
+
 ```sh
-cargo test --locked --all-features --workspace
+mise install
+mise run preflight
+```
+
+`preflight` runs the same format check, clippy, tests, and docs commands as CI.
+Tool versions are pinned in `mise.lock`. Without mise, run:
+
+```sh
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --workspace -- -D warnings
+cargo test --locked --all-features --workspace
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --document-private-items --all-features --workspace --examples
 ```
 
-`.github/workflows/ci.yml` uses the nightly toolchain for all of these.
-`AGENTS.md` documents the code layout and known baseline lint/format issues.
+`.github/workflows/ci.yml` uses the nightly toolchain for these checks.
+`AGENTS.md` documents the code layout, paths, and verification details.
+
+Generated documentation assets can be reproduced from the synthetic archive:
+
+- `mise run screenshots` regenerates the nine SVG screenshots in
+  `docs/screenshots/`.
+- `mise run demo` rebuilds the release binary and synthetic export, then
+  records `docs/demo.gif` with [VHS](https://github.com/charmbracelet/vhs)
+  from `docs/demo.tape` (requires `vhs` on `PATH`).
 
 ## License
 
