@@ -54,8 +54,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- README: add a quick start, promote the mise workflow, and clarify current
-  startup, save, keybinding, and theme behavior.
+- README: add a quick start with Cargo Git install, promote the mise workflow,
+  and clarify current startup, save, keybinding, and theme behavior.
 - Panic reports now come from color-eyre alone; the release-only human-panic
   dump file was removed.
 - Internal: the Explorer is split into focused modules; no behavior,
